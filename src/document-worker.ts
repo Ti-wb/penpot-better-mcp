@@ -47,7 +47,7 @@ export class DocumentWorker {
         });
     }, this.idleMs).unref();
   }
-  private target(handle: string) { const doc = this.documents.get(handle); if (!doc) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle.'); return doc; }
+  private target(handle: string) { const doc = this.documents.get(handle); if (!doc) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle. If this handle had edits, inspect saved data before repeating them.'); return doc; }
   open(url: string) {
     return this.serial('open_document', async () => {
       if (this.documents.size >= 128) throw new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.');
@@ -80,12 +80,18 @@ export class DocumentWorker {
   flush(handle: string) { return this.serial('flush_document', () => this.adapter.flush(this.target(handle))); }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
+  /** Forgets an idle handle; pending saves stay with the open editor. */
+  release(handle: string) {
+    const target = this.documents.get(handle);
+    if (target) { this.adapter.release(target); this.documents.delete(handle); }
+  }
   closeDocument(handle: string) {
     return this.serial('close_document', async () => {
-      const target = this.target(handle), browserReleased = this.documents.size === 1;
+      this.target(handle);
+      const browserReleased = this.documents.size === 1;
       if (browserReleased) await this.closeAdapter();
       else await this.adapter.flushPending();
-      this.adapter.release(target); this.documents.delete(handle);
+      this.release(handle);
       return { closed: true, browserReleased, remainingHandles: this.documents.size };
     });
   }

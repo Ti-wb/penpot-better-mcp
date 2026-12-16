@@ -14,7 +14,7 @@ For saved summaries or shape data, use `read_document({url})` first; it needs no
 4. Use `save: "deferred"` for consecutive operations, then `flush_document` before completing or handing off a write batch. Default `save: "wait"` confirms each call; deferred success only confirms execution.
 5. Read back important IDs, counts, and changes; close unused handles. Always `await` asynchronous modifications inside the script.
 
-Handles retain their file and page targets. Each `open_page` creates a new handle; close superseded ones to stay below the 128-handle limit. Page switching preserves Plugin storage, but eviction, idle reclamation, and recovery clear it. Keep important IDs and progress in the client.
+Handles retain their file and page targets. Each `open_page` creates a new handle; close superseded ones to stay below the 128-handle limit. At the limit, a new handle replaces the least recently used one that has been unused for `PENPOT_IDLE_MS`; using a replaced handle returns `UNKNOWN_DOCUMENT`, so open the document again. Page switching preserves Plugin storage, but eviction, idle reclamation, and recovery clear it. Keep important IDs and progress in the client.
 
 Closing a handle confirms pending saves and keeps the editor while other handles use that file. The last close releases its browser; check `browserReleased`, `remainingFileHandles`, and global `remainingHandles`. Default ten-minute idle reclamation also closes the browser; a retained handle reopens it on the next call.
 

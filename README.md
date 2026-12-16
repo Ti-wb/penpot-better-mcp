@@ -118,7 +118,7 @@ For multi-agent work, put dependent read/compute/write steps in one `execute_cod
 
 - One logged-in user and one Penpot site per gateway. Supported inputs are **workspace URLs**; viewer/share links and access to other sites are not supported.
 - A valid browser session is required. Automatic SSO/MFA login and multi-tenant isolation are not implemented; an existing authorized Playwright `storageState` can be supplied as `.state/session.json`.
-- Per gateway: up to 128 handles and 128 accepted operations, with 32 operations per file. A full operation queue returns `BUSY`; JavaScript is limited to 100,000 characters and HTTP request bodies to 1 MB.
+- Per gateway: up to 128 handles and 128 accepted operations, with 32 operations per file. At the handle limit, a new handle replaces the least recently used one that has been unused for `PENPOT_IDLE_MS`; if none qualifies, opening returns `DOCUMENT_LIMIT`. A full operation queue returns `BUSY`; JavaScript is limited to 100,000 characters and HTTP request bodies to 1 MB.
 - The gateway forwards Plugin API operations within the deployed plugin's permissions. This does not mean every API method has been verified. Editing uses Chromium. `read_document` exposes saved backend JSON, not computed Plugin state or rendered images.
 
 ## Roadmap

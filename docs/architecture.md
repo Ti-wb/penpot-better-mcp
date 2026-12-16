@@ -21,7 +21,7 @@ flowchart LR
 ## Scheduling and connections
 
 - Workers are keyed by normalized file ID. Pages, team URL variants, and UUID casing for one file share a queue. Each file has its own adapter, browser, context, editor, and MCP routing token.
-- The pool defaults to two browsers and reclaims only idle workers after confirming saves. There are at most 32 accepted operations per file, 128 globally, and 128 handles, including reservations during opening. API documentation and `read_document` requests do not allocate a browser. Saved reads use the same file queue and flush pending writes; they do not consume a new browser slot.
+- The pool defaults to two browsers and reclaims only idle workers after confirming saves. There are at most 32 accepted operations per file, 128 globally, and 128 handles, including reservations during opening. At the handle limit, the least recently used handle without active work is released once it has been unused for the idle interval, so clients that disappear cannot block new ones; an emptied worker still confirms its saves before closing. API documentation and `read_document` requests do not allocate a browser. Saved reads use the same file queue and flush pending writes; they do not consume a new browser slot.
 - Playwright reroutes only the configured site's `/mcp/ws`. Collaboration sockets and backend requests keep Penpot's original authentication. Each file's HTTP client and plugin use the same random routing token.
 - Sidecar tokens pair connections; they do not authorize users. Sidecar ports remain private. A gateway's bearer token or stdio process represents one trusted identity; document handles do not add an authorization boundary.
 
