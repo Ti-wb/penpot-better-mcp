@@ -29,6 +29,14 @@ interface Editor {
   needsSaveCheck: boolean;
 }
 
+/** Chromium never answers some calls once a page has crashed or frozen. */
+async function within<T>(ms: number, task: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([task, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The page stopped responding')), ms); })]);
+  } finally { clearTimeout(timer); }
+}
+
 export class HeadlessAdapter implements DesignAdapter {
   private browser?: Browser;
   private context?: BrowserContext;
@@ -113,7 +121,8 @@ export class HeadlessAdapter implements DesignAdapter {
       // console cache retains returned object graphs even after GC (over 1 GiB
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
-      await this.editor?.devtools?.send('Runtime.discardConsoleEntries').catch(() => {});
+      const devtools = this.editor?.devtools;
+      if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
       return result;
     }
     catch {
@@ -299,7 +308,7 @@ export class HeadlessAdapter implements DesignAdapter {
     const deadline = Date.now() + 30_000;
     try {
       while (Date.now() < deadline) {
-        const saved = await editor.page.locator('[class*="__saved-status"]').count();
+        const saved = await within(deadline - Date.now(), editor.page.locator('[class*="__saved-status"]').count());
         this.observeLoss();
         if (editor.lost || this.editor !== editor) break;
         if (!saved || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) stableSince = Date.now();
