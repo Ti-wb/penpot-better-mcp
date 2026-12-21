@@ -1,5 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { DocumentTarget } from './document.js';
+import type { RenderRequest } from './board-renderer.js';
 
 export type SaveMode = 'wait' | 'deferred';
 export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; }
@@ -15,6 +16,8 @@ export interface DesignAdapter {
   /** Confirm active work without activating another target; retire a lost worker. */
   flushPending(): Promise<void>;
   exportShape(target: DocumentTarget, args: ExportOptions): Promise<CallToolResult>;
+  /** Render boards from saved data as PNGs, outside the editor page. */
+  renderBoards(request: RenderRequest): Promise<CallToolResult>;
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>): Promise<CallToolResult>;
   /** Release bookkeeping after a handle is discarded; does not flush or close. */
   release(target: DocumentTarget): void;

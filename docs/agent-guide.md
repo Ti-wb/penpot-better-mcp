@@ -18,6 +18,16 @@ Handles retain their file and page targets. Each `open_page` creates a new handl
 
 Closing a handle confirms pending saves and keeps the editor while other handles use that file. The last close releases its browser; check `browserReleased`, `remainingFileHandles`, and global `remainingHandles`. Default ten-minute idle reclamation also closes the browser; a retained handle reopens it on the next call.
 
+## Rendering boards
+
+To look at several boards, call `render_boards({fileId, pageId, boardIds, scale})` instead of `export_shape` once per board. It needs no handle and does not touch the editor or Plugin state: the gateway opens Penpot's own `render.html` (the page Penpot's exporter uses) in a separate browser context with the stored session.
+
+- Up to 10 board IDs per call (other shape IDs work too); split larger sets into several calls. A call stays within about 45 seconds; boards it could not finish return `RENDER_TIMEOUT`.
+- `scale` is the pixel ratio, 0.25–4 (default 1). A board larger than 16,384 px per side at that scale returns `BOARD_TOO_LARGE`; the images of one call are limited to 32 MB in total (`RESPONSE_TOO_LARGE`).
+- The first content item is a JSON summary. Each entry in `boards` (in request order) has either `image` (the index of its PNG in `content`), `width` and `height`, or its own `error`. The call is an error (`RENDER_FAILED`) only when no board rendered.
+- `BOARD_NOT_RENDERED` means the ID is not a shape on that page; a wrong ID is retried alone, so it does not fail its neighbours.
+- It renders saved data. Earlier writes through this gateway to the same file are saved first; other editors' unsaved changes are not shown. Use `export_shape` for SVG, image fills or the current selection.
+
 ## Multiple agents
 
 Connect all agents to the **same HTTP endpoint**. Different files run in parallel within browser capacity, while all pages of one file share a queue. The default pool holds two browsers and reclaims idle files after confirming saves. A client disconnect does not close other clients' handles. Separate gateway or stdio processes do not share locks.

@@ -4,6 +4,7 @@ import { parseDocument, targetPage, type DocumentTarget } from './document.js';
 import { GatewayError } from './errors.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import type { WorkerScheduler } from './worker-pool.js';
+import { normalizeRenderRequest, type RenderRequest } from './board-renderer.js';
 
 /** A single file's serial execution and persistence boundary. */
 export class DocumentWorker {
@@ -79,6 +80,14 @@ export class DocumentWorker {
   execute(handle: string, code: string, save: SaveMode = 'wait') { return this.serial('execute_code', () => this.adapter.execute(this.target(handle), code, save)); }
   flush(handle: string) { return this.serial('flush_document', () => this.adapter.flush(this.target(handle))); }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
+  /** Needs no handle; waits for this file's earlier writes because rendering reads saved data. */
+  render(input: RenderRequest) {
+    return this.serial('render_boards', async () => {
+      const request = normalizeRenderRequest(input);
+      await this.adapter.flushPending();
+      return this.adapter.renderBoards(request);
+    });
+  }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
   /** Forgets an idle handle; pending saves stay with the open editor. */
   release(handle: string) {

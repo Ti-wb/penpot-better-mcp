@@ -106,6 +106,7 @@ docker compose up -d --force-recreate gateway
 | `execute_code` | 透過官方 Plugin API 讀取或修改設計 |
 | `flush_document` | 確認批次變更已儲存 |
 | `export_shape` | 匯出 PNG／SVG；`mode=fill` 可匯出 PNG 原始圖片填色 |
+| `render_boards` | 一次將同一頁最多 10 個 board 依已儲存資料渲染為 PNG，不需 handle |
 | `close_document` | 確認儲存並釋放 handle，同檔最後一個 handle 關閉時釋放該瀏覽器 |
 | `high_level_overview` | 讀取官方操作概覽與 Gateway 指引 |
 | `penpot_api_info` | 查詢 Plugin API 型別與成員文件 |

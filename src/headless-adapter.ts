@@ -11,6 +11,7 @@ import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
 import { isUpstreamTaskTimeout, normalizeUpstreamResult } from './upstream-result.js';
+import { renderBoards, renderResult, type RenderRequest } from './board-renderer.js';
 
 interface FileState { epoch: number; handles: number; }
 interface Binding { file: FileState; epoch: number; }
@@ -408,6 +409,14 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
   async exportShape(target: DocumentTarget, args: ExportOptions) {
     await this.activate(target);
     return this.call('export_shape', { ...args, mode: args.mode || 'shape' });
+  }
+
+  async renderBoards(request: RenderRequest) {
+    // A separate context and page: the editor page, its plugin connection and
+    // Plugin storage stay untouched, and the scale becomes the device pixel ratio.
+    await this.launch();
+    const results = await this.diagnostics.span('renderMs', () => renderBoards(this.browser!, request, { baseUrl: this.config.baseUrl, storageState: this.config.storageState }));
+    return renderResult(request, results);
   }
 
   async documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.call(name, args); }

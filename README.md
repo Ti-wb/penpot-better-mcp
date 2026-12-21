@@ -106,11 +106,14 @@ To stop the service, use `docker compose down`. The gateway drains accepted oper
 | `execute_code` | Read or modify designs through the official Plugin API |
 | `flush_document` | Confirm pending batch changes are saved |
 | `export_shape` | Export PNG/SVG; `mode=fill` exports the original PNG image fill |
+| `render_boards` | Render up to 10 boards of one page as PNGs in one call, from saved data; no handle needed |
 | `close_document` | Confirm saves and release a handle; closing the last handle for a file releases its browser |
 | `high_level_overview` | Read official usage guidance and gateway instructions |
 | `penpot_api_info` | Look up Plugin API types and members |
 
 For saved-data reads, start with `read_document({url})`; see the [browserless read guide](docs/browserless-reads.md) for pagination and field selection. For editing, open a document, read the API guidance, inspect the design, then make focused edits. `execute_code` defaults to `save="wait"`. For frequent reads or batched writes, `save="deferred"` avoids waiting for save confirmation on every call; finish writes with `flush_document`. A deferred reply confirms execution, not persistence.
+
+To preview or check several boards, prefer `render_boards({fileId, pageId, boardIds, scale})` over one `export_shape` per board. It renders with Penpot's own `render.html` in a separate page of the gateway's browser, so each board gets its own PNG or error and the editor and plugin state are left alone. See the [agent guide](docs/agent-guide.md#rendering-boards).
 
 For multi-agent work, put dependent read/compute/write steps in one `execute_code` call. Scheduling protects individual calls, not an entire agent workflow or a transaction. It does not lock human editors or other gateways. On `EXECUTION_UNKNOWN` or `SAVE_UNCONFIRMED`, open a fresh handle and read back before deciding what to do; do not blindly replay writes. See the [agent guide](docs/agent-guide.md).
 
