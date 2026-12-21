@@ -41,10 +41,22 @@ export class DocumentWorker {
     if (this.pending >= 32) { this.diagnostics.busy(operation, this.pending); return Promise.reject(new GatewayError('BUSY', 'The worker queue is full; retry later.')); }
     const queuedAt = performance.now(), queuedAhead = this.pending;
     clearTimeout(this.idle); this.pending++;
+    let answerEarly!: (error: unknown) => void;
+    const early = new Promise<never>((_, reject) => { answerEarly = reject; });
+    early.catch(() => {});
+    // The caller gets the error at once; the queue and the browser slot stay
+    // taken until the failed editor has saved what it can and closed.
+    const guarded = async () => {
+      try { return await task(); }
+      catch (error) {
+        if (this.adapter.retiring) { answerEarly(error); await this.adapter.retiring; }
+        throw error;
+      }
+    };
     const result = this.queue.then(async () => {
       try { return await this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
         this.assertWanted(operation, queuedAt);
-        return this.scheduler ? this.scheduler.run(operation, task) : task();
+        return this.scheduler ? this.scheduler.run(operation, guarded) : guarded();
       }, this.scheduler?.id); }
       finally {
         this.pending--;
@@ -53,7 +65,7 @@ export class DocumentWorker {
     });
     // Do not retain the last potentially large response in every idle worker.
     this.queue = result.then(() => {}, () => {});
-    return result;
+    return Promise.race([result, early]);
   }
   private scheduleIdle() {
     if (this.pending || this.stopping) return;

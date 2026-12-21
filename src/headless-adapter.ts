@@ -51,8 +51,8 @@ const settleMs = 4_500;
 const quietMs = 750;
 const stuckSaveWaitMs = 3_000;
 const discardSaveWaitMs = 10_000;
-// Added to a call that already used its whole timeout, so it must stay short.
-const rescueMs = 4_000;
+// Runs after the timed-out call has returned; this file's next call waits for it.
+const rescueMs = 20_000;
 const forcedCloseMs = 10_000;
 
 /** Chromium never answers some calls once a page has crashed or frozen. */
@@ -67,6 +67,7 @@ export class HeadlessAdapter implements DesignAdapter {
   private browser?: Browser;
   private context?: BrowserContext;
   private editor?: Editor;
+  retiring?: Promise<void>;
   private client?: Client;
   private readonly bridgeToken = randomBytes(32).toString('hex');
   private readonly sockets = new Set<WebSocket>();
@@ -155,9 +156,12 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     catch {
       // A timeout is not proof that an edit failed. Never retry dispatched code.
-      const rescued = await this.rescueEdits();
-      await this.close(true);
-      throw new GatewayError('EXECUTION_UNKNOWN', `Upstream response was lost or timed out. ${rescued ? 'The edits made until then were saved, possibly only part of the script. ' : ''}Reopen and inspect the document before repeating an edit.`, true);
+      // The page may be too busy to save at once, and this caller has already
+      // waited its whole timeout. Answer now, then save and close.
+      this.retiring = this.rescueEdits()
+        .then(saved => { this.diagnostics.lifecycle(saved ? 'edits_rescued' : 'edits_not_rescued'); return this.closeResources(true); })
+        .catch(() => {}).finally(() => { this.retiring = undefined; });
+      throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. The gateway now tries to save the edits made until then, possibly only part of the script, and closes the editor. Open the document again and inspect it before repeating an edit.', true);
     }
   }
 
@@ -253,6 +257,7 @@ export class HeadlessAdapter implements DesignAdapter {
   private async recycleUnsettled() { if (this.editor?.unsettled) await this.recycle(); }
 
   private async activateEditor(target: DocumentTarget, verify: boolean) {
+    await this.retiring;
     this.observeLoss();
     if (this.editor?.lost) await this.close(true);
     await this.recycle();
@@ -517,6 +522,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
   }
 
   async flushPending(limitMs = maxSaveWaitMs) {
+    await this.retiring;
     this.observeLoss();
     if (this.editor?.lost) await this.close();
     else await this.waitForSave(this.editor?.saveStuck ? Math.min(limitMs, stuckSaveWaitMs) : limitMs);
@@ -524,6 +530,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
   }
 
   async discard(): Promise<DiscardResult> {
+    await this.retiring;
     this.observeLoss();
     const editor = this.editor;
     // Work that can still be saved is saved. Only a stuck save is dropped.
@@ -554,7 +561,8 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
 
   async documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.call(name, args); }
 
-  close(force = false) {
+  async close(force = false) {
+    await this.retiring;
     return this.diagnostics.span('cleanupMs', () => this.closeResources(force));
   }
 

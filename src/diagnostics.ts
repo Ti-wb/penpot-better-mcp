@@ -4,7 +4,7 @@ import { GatewayError } from './errors.js';
 
 export type Operation = 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'execute_code' | 'flush_document' | 'export_shape' | 'render_boards' | 'close_document' | 'discard_editor' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
 type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs' | 'renderMs';
-type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'editor_recycled';
+type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'editor_recycled' | 'edits_rescued' | 'edits_not_rescued';
 type RecordSink = (record: Record<string, unknown>) => void;
 interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; renderMs: number; backendCalls: number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
 interface Scope { requestId: string; operation: Operation; workerId?: string; timing: Timing; phase?: Phase; live: { value: boolean }; }

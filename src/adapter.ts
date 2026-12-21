@@ -11,6 +11,8 @@ export interface DiscardResult { editorClosed: boolean; editsLost: boolean; }
 export interface DesignAdapter {
   /** Resources still owned by this adapter, including after a failed close. */
   readonly hasResources: boolean;
+  /** Set while a timed-out editor is still saving and closing. Never rejects. */
+  readonly retiring?: Promise<void>;
   open(target: DocumentTarget): Promise<CallToolResult>;
   openPage(source: DocumentTarget, target: DocumentTarget): Promise<CallToolResult>;
   execute(target: DocumentTarget, code: string, save?: SaveMode): Promise<CallToolResult>;
