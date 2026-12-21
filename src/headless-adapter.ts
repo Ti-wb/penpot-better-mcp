@@ -51,6 +51,8 @@ const settleMs = 4_500;
 const quietMs = 750;
 const stuckSaveWaitMs = 3_000;
 const discardSaveWaitMs = 10_000;
+// Added to a call that already used its whole timeout, so it must stay short.
+const rescueMs = 4_000;
 const forcedCloseMs = 10_000;
 
 /** Chromium never answers some calls once a page has crashed or frozen. */
@@ -153,9 +155,25 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     catch {
       // A timeout is not proof that an edit failed. Never retry dispatched code.
+      const rescued = await this.rescueEdits();
       await this.close(true);
-      throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. Reopen and inspect the document before repeating an edit.', true);
+      throw new GatewayError('EXECUTION_UNKNOWN', `Upstream response was lost or timed out. ${rescued ? 'The edits made until then were saved, possibly only part of the script. ' : ''}Reopen and inspect the document before repeating an edit.`, true);
     }
+  }
+
+  /** Sends edits still buffered in an editor that is about to be closed. */
+  private async rescueEdits() {
+    const editor = this.editor, deadline = Date.now() + rescueMs;
+    if (!editor?.ready || editor.lost) return false;
+    const before = editor.savesStarted;
+    try {
+      if (!(await this.saveState(editor, deadline, true)).unsaved) return true;
+      while (Date.now() < deadline && !editor.lost) {
+        if (editor.savesStarted > before && !editor.saves.size) return !editor.saveFailed;
+        await new Promise(r => setTimeout(r, 50));
+      }
+    } catch { /* Best effort: a frozen page cannot send anything. */ }
+    return false;
   }
 
   private async launch() {
