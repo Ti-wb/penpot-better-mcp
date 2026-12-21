@@ -96,3 +96,11 @@ test('discarding saves what can be saved, and otherwise reports the loss and ret
   assert.deepEqual(await stuck.adapter.discard(), {editorClosed: true, editsLost: true});
   assert.equal(stuck.live.file.epoch, 1); assert.equal(stuck.closed.browser, 1);
 });
+
+test('a script does not run on top of edits that are still unsaved', async () => {
+  const {adapter, live} = setup(async () => ({saved: true, unsaved: true}), {saveStuck: true});
+  let calls = 0; adapter['call'] = async () => { calls++; return {content: []}; };
+  adapter['waitForSave'] = async () => { throw new GatewayError('SAVE_UNCONFIRMED', 'stuck', true); };
+  await assert.rejects(adapter.execute(live.target, 'return 1;'), (e: unknown) => e instanceof GatewayError && e.code === 'SAVE_UNCONFIRMED' && /did not run/.test(e.message));
+  assert.equal(calls, 0); assert.equal(live.saveStuck, true);
+});

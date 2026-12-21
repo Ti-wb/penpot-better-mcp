@@ -22,7 +22,9 @@ Handles unused for `PENPOT_HANDLE_TTL_MS` (one hour) are released. The gateway a
 
 Some component and auto-height layouts make Penpot edit the file endlessly by itself, and Penpot sends nothing until edits rest for 3 s. The gateway notices this after about 5 s, makes Penpot send everything made so far, and reloads the editor. The call succeeds and the handle stays valid, but temporary Plugin storage is reset.
 
-A script that runs past the call timeout returns `EXECUTION_UNKNOWN`. The gateway then tries for up to 20 s to save the edits made until then and closes the editor; the next call on that file waits for this. The script may be only partly applied, so open the document again and read it back.
+After `SAVE_UNCONFIRMED`, the next `execute_code` first waits for the earlier edits to be saved. If that fails, the error says the script did not run.
+
+A script that runs past the call timeout returns `EXECUTION_UNKNOWN`. The gateway then tries for up to 45 s to save the edits made until then and closes the editor; the next call on that file waits for this. The script may be only partly applied, so open the document again and read it back.
 
 If `flush_document` keeps failing, the editor is stuck. `read_document` still returns the last saved version, marked `unsavedEdits: true`. To recover, ask the user, then call `discard_editor({url, discardUnsavedEdits: true})`: it saves first if it still can, otherwise it drops the unsaved edits (`editsLost: true`) and retires this file's handles. Open the document again and check the saved data. Do not repeat the script that got stuck unchanged.
 

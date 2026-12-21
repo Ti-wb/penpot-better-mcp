@@ -52,7 +52,7 @@ const quietMs = 750;
 const stuckSaveWaitMs = 3_000;
 const discardSaveWaitMs = 10_000;
 // Runs after the timed-out call has returned; this file's next call waits for it.
-const rescueMs = 20_000;
+const rescueMs = 45_000;
 const forcedCloseMs = 10_000;
 
 /** Chromium never answers some calls once a page has crashed or frozen. */
@@ -492,8 +492,18 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     return result;
   }
 
+  /** New edits on top of unsaved ones put both at risk if this call times out. */
+  private async settleEarlierEdits() {
+    await this.retiring;
+    this.observeLoss();
+    if (!this.editor?.saveStuck || this.editor.lost) return;
+    try { await this.waitForSave(); }
+    catch { throw new GatewayError('SAVE_UNCONFIRMED', 'This script did not run, because earlier edits to this file are still not confirmed as saved. Call flush_document, then send it again.', true); }
+  }
+
   async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait') {
     this.assertCertain(target);
+    await this.settleEarlierEdits();
     const startedAt = Date.now();
     await this.activate(target, false);
     this.assertCertain(target);
