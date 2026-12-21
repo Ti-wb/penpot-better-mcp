@@ -25,9 +25,16 @@ try {
   const flushMs = await timed(() => adapter.flush(target));
   assert.deepEqual(await names(), ['deferred', 'wait']); assert.equal(recycled(), 2);
   console.log('PASS flush does too, and the same handle keeps working', { flushMs });
+  // Real loops also keep the page busy, so each look at it is slow.
+  await adapter.execute(target, create('busy'), 'deferred');
+  await adapter['page']!.evaluate(() => { setInterval(() => { const until = performance.now() + 2400; while (performance.now() < until) { /* busy */ } }, 2500); });
+  const busyMs = await timed(() => adapter.flush(target));
+  assert.deepEqual(await names(), ['busy', 'deferred', 'wait']); assert.equal(recycled(), 3);
+  assert(busyMs < 20_000, `took ${busyMs} ms`);
+  console.log('PASS a busy page does not stretch the wait', { busyMs });
   await adapter.execute(target, create('read'), 'deferred');
   await adapter.flushPending(20_000);
-  assert.deepEqual(await names(), ['deferred', 'read', 'wait']); assert.equal(recycled(), 3);
+  assert.deepEqual(await names(), ['busy', 'deferred', 'read', 'wait']); assert.equal(recycled(), 4);
   console.log('PASS so do reads');
   await adapter.open(target);
   // The server refusing a save must never be reported as saved.
@@ -35,7 +42,7 @@ try {
   await adapter.execute(target, create('refused'), 'deferred');
   await assert.rejects(adapter.flush(target), /not confirmed saving/);
   await adapter.close(true);
-  assert.deepEqual(await names(), ['deferred', 'read', 'wait']);
+  assert.deepEqual(await names(), ['busy', 'deferred', 'read', 'wait']);
   console.log('PASS a refused save stays unconfirmed');
 } finally {
   await adapter.close(true);

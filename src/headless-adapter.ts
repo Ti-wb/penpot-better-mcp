@@ -47,7 +47,7 @@ const maxSaveWaitMs = 30_000;
 const minSaveWaitMs = 5_000;
 // Penpot sends edits only after 3 s without any new one. Component sync and
 // layout can keep producing edits forever, and then nothing is ever sent.
-const settleMs = 6_000;
+const settleMs = 4_500;
 const quietMs = 750;
 const stuckSaveWaitMs = 3_000;
 const discardSaveWaitMs = 10_000;
@@ -342,11 +342,11 @@ export class HeadlessAdapter implements DesignAdapter {
     return this.diagnostics.span('saveMs', () => this.confirmSave(limitMs));
   }
 
-  private saveState(editor: Editor, deadline: number) {
-    return within(Math.max(1, deadline - Date.now()), editor.page.evaluate(() => ({
-      saved: !!document.querySelector('[class*="__saved-status"]'),
-      unsaved: window.onbeforeunload != null,
-    })));
+  private saveState(editor: Editor, deadline: number, force: boolean) {
+    return within(Math.max(1, deadline - Date.now()), editor.page.evaluate(force => {
+      if (force) window.dispatchEvent(new Event('blur'));
+      return { saved: !!document.querySelector('[class*="__saved-status"]'), unsaved: window.onbeforeunload != null };
+    }, force));
   }
 
   private async confirmSave(limitMs: number) {
@@ -371,10 +371,13 @@ export class HeadlessAdapter implements DesignAdapter {
     // edited before that point is saved once a request started after it and all
     // queued requests succeeded, even if the editor never becomes quiet.
     const forceAfter = Date.now() + Math.min(settleMs, limitMs / 3);
-    let forcedAt: number | undefined, sentMs = 0;
+    let forcedAt: number | undefined, sentMs = 0, force = false;
     try {
       while (Date.now() < deadline) {
-        const { saved, unsaved } = await this.saveState(editor, deadline);
+        // Ask and force in one step: a looping page can take seconds to answer.
+        if (force) { forcedAt = editor.savesStarted; sentMs = 0; }
+        const { saved, unsaved } = await this.saveState(editor, deadline, force);
+        force = false;
         this.observeLoss();
         if (editor.lost || this.editor !== editor) break;
         const now = Date.now();
@@ -389,15 +392,14 @@ export class HeadlessAdapter implements DesignAdapter {
         }
         if (unsaved && now >= forceAfter) {
           const quiet = !editor.saves.size && !editor.saveFailed && activity === editor.saveActivity;
-          sentMs = quiet ? sentMs + Math.min(now - last, 100) : 0;
+          // A looping page answers slowly. Two quiet answers in a row suffice:
+          // Penpot sends the next queued edits as soon as one save returns.
+          sentMs = quiet ? sentMs + Math.min(now - last, 400) : 0;
           if (forcedAt !== undefined && editor.savesStarted > forcedAt && sentMs >= quietMs) {
             editor.pending = false; editor.saveStuck = false; editor.unsettled = true;
             return;
           }
-          if (quiet && (forcedAt === undefined || (editor.savesStarted === forcedAt && sentMs >= quietMs))) {
-            forcedAt = editor.savesStarted; sentMs = 0;
-            await within(Math.max(1, deadline - Date.now()), editor.page.evaluate(() => { window.dispatchEvent(new Event('blur')); }));
-          }
+          force = quiet && (forcedAt === undefined || (editor.savesStarted === forcedAt && sentMs >= quietMs));
         }
         last = now;
         activity = editor.saveActivity;
