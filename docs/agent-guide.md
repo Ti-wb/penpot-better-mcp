@@ -20,6 +20,8 @@ Handles unused for `PENPOT_HANDLE_TTL_MS` (one hour) are released. The gateway a
 
 `QUEUE_TIMEOUT` and `CANCELLED` mean the script never ran, so sending it again is safe. `SAVE_UNCONFIRMED` after `save: "wait"` keeps the editor open: call `flush_document` to confirm a slow save.
 
+Some component and auto-height layouts make Penpot edit the file endlessly by itself, and Penpot sends nothing until edits rest for 3 s. The gateway notices this after about 6 s, makes Penpot send everything made so far, and reloads the editor. The call succeeds and the handle stays valid, but temporary Plugin storage is reset.
+
 If `flush_document` keeps failing, the editor is stuck. `read_document` still returns the last saved version, marked `unsavedEdits: true`. To recover, ask the user, then call `discard_editor({url, discardUnsavedEdits: true})`: it saves first if it still can, otherwise it drops the unsaved edits (`editsLost: true`) and retires this file's handles. Open the document again and check the saved data. Do not repeat the script that got stuck unchanged.
 
 Closing a handle confirms pending saves and keeps the editor while other handles use that file. The last close releases its browser; check `browserReleased`, `remainingFileHandles`, and global `remainingHandles`. Default ten-minute idle reclamation also closes the browser; a retained handle reopens it on the next call.

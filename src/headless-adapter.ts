@@ -33,6 +33,10 @@ interface Editor {
   stalled: boolean;
   /** The last save check failed. Optional checks then stop waiting early. */
   saveStuck?: boolean;
+  /** Counts save requests ever sent, to tell a new one from one in flight. */
+  savesStarted: number;
+  /** Saved while Penpot kept editing by itself. Only such noise is unsaved. */
+  unsettled?: boolean;
 }
 
 // Penpot's plugin waits for pending layout work before running any script and
@@ -41,6 +45,10 @@ interface Editor {
 const layoutStallMs = 29_500;
 const maxSaveWaitMs = 30_000;
 const minSaveWaitMs = 5_000;
+// Penpot sends edits only after 3 s without any new one. Component sync and
+// layout can keep producing edits forever, and then nothing is ever sent.
+const settleMs = 6_000;
+const quietMs = 750;
 const stuckSaveWaitMs = 3_000;
 const discardSaveWaitMs = 10_000;
 const forcedCloseMs = 10_000;
@@ -90,7 +98,7 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private markLost(editor: Editor) {
     if (!editor.lost && (this.editor === editor || editor.pending)) this.diagnostics.lifecycle('editor_lost');
-    if (editor.pending) {
+    if (editor.pending && !editor.unsettled) {
       // All handles for this file share an epoch. Reopening with a new handle
       // permits readback; no old handle can silently acknowledge lost writes.
       editor.file.epoch++;
@@ -208,8 +216,8 @@ export class HeadlessAdapter implements DesignAdapter {
     const editor = this.editor;
     if (!editor?.ready || editor.lost) return;
     const ageMs = Date.now() - editor.openedAt;
-    if (!editor.stalled && ageMs < this.config.editorMaxMs) return;
-    const reason = editor.stalled ? 'stalled' : 'age';
+    if (!editor.unsettled && !editor.stalled && ageMs < this.config.editorMaxMs) return;
+    const reason = editor.unsettled ? 'unsettled' : editor.stalled ? 'stalled' : 'age';
     try {
       if (editor.saveStuck) await this.waitForSave(stuckSaveWaitMs);
       await this.close();
@@ -222,6 +230,9 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     this.diagnostics.lifecycle('editor_recycled', false, { reason, ageMs });
   }
+
+  /** Its edits are saved, but it never rests. The next call gets a fresh one. */
+  private async recycleUnsettled() { if (this.editor?.unsettled) await this.recycle(); }
 
   private async activateEditor(target: DocumentTarget, verify: boolean) {
     this.observeLoss();
@@ -250,7 +261,7 @@ export class HeadlessAdapter implements DesignAdapter {
     try {
       const page = await this.context!.newPage();
       const editor: Editor = { target, file: binding.file, page, ready: false, lost: false, lostWrites: false,
-        pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true, openedAt: Date.now(), stalled: false };
+        pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, savesStarted: 0, needsSaveCheck: true, openedAt: Date.now(), stalled: false };
       this.editor = editor;
       page.on('close', () => this.markLost(editor));
       page.on('crash', () => this.markLost(editor));
@@ -280,7 +291,7 @@ export class HeadlessAdapter implements DesignAdapter {
     };
     editor.page.on('request', request => {
       if (!editor.lost && isSave(request)) {
-        editor.saves.add(request); editor.saveActivity++;
+        editor.saves.add(request); editor.saveActivity++; editor.savesStarted++;
         editor.needsSaveCheck = true; editor.pending = true;
       }
     });
@@ -343,7 +354,7 @@ export class HeadlessAdapter implements DesignAdapter {
     const editor = this.editor;
     if (!editor) return;
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Open a new handle and inspect saved data.', true);
-    if (editor.lost || !editor.ready) return;
+    if (editor.lost || !editor.ready || editor.unsettled) return;
     // The "saved" indicator alone is not proof. Penpot buffers edits for 3 s
     // before queueing them, and an edit made while an earlier save is in flight
     // stays in that buffer when the indicator turns to "saved". Penpot sets its
@@ -356,6 +367,11 @@ export class HeadlessAdapter implements DesignAdapter {
     const deadline = Date.now() + limitMs;
     let stableMs = 0, last = Date.now();
     let activity = editor.saveActivity;
+    // Penpot sends its buffer at once when the window loses focus. Everything
+    // edited before that point is saved once a request started after it and all
+    // queued requests succeeded, even if the editor never becomes quiet.
+    const forceAfter = Date.now() + Math.min(settleMs, limitMs / 3);
+    let forcedAt: number | undefined, sentMs = 0;
     try {
       while (Date.now() < deadline) {
         const { saved, unsaved } = await this.saveState(editor, deadline);
@@ -370,6 +386,18 @@ export class HeadlessAdapter implements DesignAdapter {
           // A frozen page cannot run its own timers. Do not count that time.
           stableMs += Math.min(now - last, 100);
           if (stableMs >= 750) { editor.needsSaveCheck = false; editor.pending = false; editor.saveStuck = false; return; }
+        }
+        if (unsaved && now >= forceAfter) {
+          const quiet = !editor.saves.size && !editor.saveFailed && activity === editor.saveActivity;
+          sentMs = quiet ? sentMs + Math.min(now - last, 100) : 0;
+          if (forcedAt !== undefined && editor.savesStarted > forcedAt && sentMs >= quietMs) {
+            editor.pending = false; editor.saveStuck = false; editor.unsettled = true;
+            return;
+          }
+          if (quiet && (forcedAt === undefined || (editor.savesStarted === forcedAt && sentMs >= quietMs))) {
+            forcedAt = editor.savesStarted; sentMs = 0;
+            await within(Math.max(1, deadline - Date.now()), editor.page.evaluate(() => { window.dispatchEvent(new Event('blur')); }));
+          }
         }
         last = now;
         activity = editor.saveActivity;
@@ -422,6 +450,7 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private async selectPage(source: DocumentTarget, target: DocumentTarget) {
     await this.waitForSave();
+    if (this.editor?.unsettled) { await this.recycle(); await this.activate(source, false); }
     const missing = randomUUID();
     const result = await this.checkedCall(source, `const id=${JSON.stringify(target.pageId)};
 if(!penpotUtils.getPages().some(p=>p.id===id))return {missingPage:${JSON.stringify(missing)}};
@@ -449,6 +478,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     // Stay inside the call budget: a client that gave up cannot see the outcome.
     // The editor stays open, so a later flush can still confirm a slow save.
     if (save === 'wait') await this.waitForSave(Math.min(maxSaveWaitMs, Math.max(minSaveWaitMs, this.config.timeoutMs - (Date.now() - startedAt))));
+    await this.recycleUnsettled();
     this.assertCertain(target);
     return { ...result, _meta: { ...result._meta, saveState: save === 'wait' ? 'confirmed' : 'not_confirmed' } };
   }
@@ -461,6 +491,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     if (!editor?.ready || editor.lost || editor.target.fileId !== target.fileId) await this.activate(target);
     this.assertCertain(target);
     await this.waitForSave();
+    await this.recycleUnsettled();
     this.assertCertain(target);
     return { content: [{ type: 'text', text: JSON.stringify({ fileId: target.fileId, saved: true }) }] };
   }
@@ -469,6 +500,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.observeLoss();
     if (this.editor?.lost) await this.close();
     else await this.waitForSave(this.editor?.saveStuck ? Math.min(limitMs, stuckSaveWaitMs) : limitMs);
+    await this.recycleUnsettled();
   }
 
   async discard(): Promise<DiscardResult> {

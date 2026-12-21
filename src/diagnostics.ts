@@ -74,7 +74,7 @@ export class Diagnostics {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (scope?.live.value) scope.timing[name]++;
   }
-  lifecycle(event: Lifecycle, forced = false, details: { reason?: 'stalled' | 'age'; ageMs?: number } = {}) {
+  lifecycle(event: Lifecycle, forced = false, details: { reason?: 'stalled' | 'age' | 'unsettled'; ageMs?: number } = {}) {
     if (!this.sink) return;
     const scope = this.context.getStore();
     this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, ...details, nodeRssBytes: process.memoryUsage().rss });
