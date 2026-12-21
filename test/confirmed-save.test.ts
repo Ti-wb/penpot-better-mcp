@@ -78,3 +78,21 @@ test('a call that waits out the layout deadline marks the editor as stalled', as
   took = 30_050;
   await adapter.execute(target, 'stalled', 'deferred'); assert.equal(live.stalled, true);
 });
+
+test('reads wait less once saving is known to be stuck', async () => {
+  const {adapter} = setup(async () => ({saved: true, unsaved: true}));
+  await assert.rejects(adapter.flushPending(200), code('SAVE_UNCONFIRMED'));
+  const from = Date.now();
+  await assert.rejects(adapter.flushPending(20_000), code('SAVE_UNCONFIRMED'));
+  assert(Date.now() - from < 5000);
+});
+
+test('discarding saves what can be saved, and otherwise reports the loss and retires old handles', async () => {
+  const healthy = setup(async () => ({saved: true, unsaved: false}));
+  assert.deepEqual(await healthy.adapter.discard(), {editorClosed: true, editsLost: false});
+  assert.equal(healthy.live.file.epoch, 0); assert.equal(healthy.closed.browser, 1);
+  const stuck = setup(async () => ({saved: true, unsaved: true}), {saveStuck: true});
+  await assert.rejects(stuck.adapter.flushPending(100), code('SAVE_UNCONFIRMED'));
+  assert.deepEqual(await stuck.adapter.discard(), {editorClosed: true, editsLost: true});
+  assert.equal(stuck.live.file.epoch, 1); assert.equal(stuck.closed.browser, 1);
+});

@@ -5,6 +5,8 @@ import type { RenderRequest } from './board-renderer.js';
 export type SaveMode = 'wait' | 'deferred';
 export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; }
 
+export interface DiscardResult { editorClosed: boolean; editsLost: boolean; }
+
 /** Operation boundary for a future backend API adapter. No browser types cross it. */
 export interface DesignAdapter {
   /** Resources still owned by this adapter, including after a failed close. */
@@ -14,7 +16,7 @@ export interface DesignAdapter {
   execute(target: DocumentTarget, code: string, save?: SaveMode): Promise<CallToolResult>;
   flush(target: DocumentTarget): Promise<CallToolResult>;
   /** Confirm active work without activating another target; retire a lost worker. */
-  flushPending(): Promise<void>;
+  flushPending(limitMs?: number): Promise<void>;
   exportShape(target: DocumentTarget, args: ExportOptions): Promise<CallToolResult>;
   /** Render boards from saved data as PNGs, outside the editor page. */
   renderBoards(request: RenderRequest): Promise<CallToolResult>;
@@ -22,4 +24,6 @@ export interface DesignAdapter {
   /** Release bookkeeping after a handle is discarded; does not flush or close. */
   release(target: DocumentTarget): void;
   close(): Promise<void>;
+  /** Save if still possible, then close even when that drops unsaved edits. */
+  discard(): Promise<DiscardResult>;
 }

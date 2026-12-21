@@ -7,7 +7,7 @@ import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwri
 import { WebSocket } from 'ws';
 import type { Config } from './config.js';
 import type { DocumentTarget } from './document.js';
-import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
+import type { DesignAdapter, DiscardResult, ExportOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
 import { isUpstreamTaskTimeout, normalizeUpstreamResult } from './upstream-result.js';
@@ -31,6 +31,8 @@ interface Editor {
   openedAt: number;
   /** A call waited out Penpot's layout deadline, so every later call would too. */
   stalled: boolean;
+  /** The last save check failed. Optional checks then stop waiting early. */
+  saveStuck?: boolean;
 }
 
 // Penpot's plugin waits for pending layout work before running any script and
@@ -39,6 +41,8 @@ interface Editor {
 const layoutStallMs = 29_500;
 const maxSaveWaitMs = 30_000;
 const minSaveWaitMs = 5_000;
+const stuckSaveWaitMs = 3_000;
+const discardSaveWaitMs = 10_000;
 const forcedCloseMs = 10_000;
 
 /** Chromium never answers some calls once a page has crashed or frozen. */
@@ -206,7 +210,10 @@ export class HeadlessAdapter implements DesignAdapter {
     const ageMs = Date.now() - editor.openedAt;
     if (!editor.stalled && ageMs < this.config.editorMaxMs) return;
     const reason = editor.stalled ? 'stalled' : 'age';
-    try { await this.close(); }
+    try {
+      if (editor.saveStuck) await this.waitForSave(stuckSaveWaitMs);
+      await this.close();
+    }
     catch (error) {
       if (this.editor !== editor || editor.lost) throw error;
       // Unsaved work outranks a fresh editor. Keep it and try again later.
@@ -359,17 +366,18 @@ export class HeadlessAdapter implements DesignAdapter {
           stableMs = 0; editor.needsSaveCheck = true;
           if (unsaved) editor.pending = true;
         } else {
-          if (!editor.needsSaveCheck) return;
+          if (!editor.needsSaveCheck) { editor.saveStuck = false; return; }
           // A frozen page cannot run its own timers. Do not count that time.
           stableMs += Math.min(now - last, 100);
-          if (stableMs >= 750) { editor.needsSaveCheck = false; editor.pending = false; return; }
+          if (stableMs >= 750) { editor.needsSaveCheck = false; editor.pending = false; editor.saveStuck = false; return; }
         }
         last = now;
         activity = editor.saveActivity;
         await new Promise(r => setTimeout(r, 50));
       }
     } catch { /* A closed/crashed page also leaves the save unconfirmed. */ }
-    throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Inspect the document before closing or repeating edits.', true);
+    editor.saveStuck = true;
+    throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Do not repeat edits. Call flush_document again for a slow save. If it keeps failing, read_document shows the last saved version, and discard_editor drops the stuck editor together with its unsaved edits.', true);
   }
 
   async open(target: DocumentTarget) {
@@ -457,10 +465,26 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     return { content: [{ type: 'text', text: JSON.stringify({ fileId: target.fileId, saved: true }) }] };
   }
 
-  async flushPending() {
+  async flushPending(limitMs = maxSaveWaitMs) {
     this.observeLoss();
     if (this.editor?.lost) await this.close();
-    else await this.waitForSave();
+    else await this.waitForSave(this.editor?.saveStuck ? Math.min(limitMs, stuckSaveWaitMs) : limitMs);
+  }
+
+  async discard(): Promise<DiscardResult> {
+    this.observeLoss();
+    const editor = this.editor;
+    // Work that can still be saved is saved. Only a stuck save is dropped.
+    let editsLost = !!editor?.lostWrites;
+    if (editor && !editor.lost) {
+      try { await this.waitForSave(editor.saveStuck ? stuckSaveWaitMs : discardSaveWaitMs); }
+      catch { editsLost = true; }
+    }
+    // Losing pending edits also invalidates this file's handles, so no client
+    // can keep editing as if they had been saved.
+    if (editsLost && editor && !editor.lostWrites) editor.pending = true;
+    await this.close(true);
+    return { editorClosed: !!editor, editsLost };
   }
 
   async exportShape(target: DocumentTarget, args: ExportOptions) {

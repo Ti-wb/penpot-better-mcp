@@ -1,4 +1,4 @@
-import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
+import type { DesignAdapter, DiscardResult, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
 import { parseDocument } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
@@ -9,6 +9,7 @@ import { normalizeRenderRequest, type RenderRequest } from './board-renderer.js'
 
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'render' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
+  discard(url: string): Promise<DiscardResult & { fileId: string }>;
 };
 export interface GatewayLimits { /** Unused handles expire after this. */ handleTtlMs?: number; /** Calls queued longer than this are dropped unstarted. */ queueTimeoutMs?: number; }
 interface Entry { fileId: string; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
@@ -135,7 +136,17 @@ export class Gateway implements GatewayApi {
       if (!this.reader) throw new GatewayError('READ_UNAVAILABLE', 'The backend reader is not configured.');
     } catch (error) { return this.reject<Awaited<ReturnType<SavedDocumentReader['read']>>>('read_document', error); }
     return this.dispatch('read_document', () => this.workers.get(target.fileId) ?? this.create(target.fileId),
-      entry => entry.worker.readSaved(() => this.reader!.read(target, options)));
+      entry => entry.worker.readSaved(unsavedEdits => this.reader!.read(target, options, unsavedEdits)));
+  }
+  /** By URL, because a stuck file can no longer hand out handles. */
+  async discard(url: string) {
+    let target: ReturnType<typeof parseDocument>;
+    try { target = parseDocument(url, this.baseUrl); }
+    catch (error) { return this.reject<DiscardResult & { fileId: string }>('discard_editor', error); }
+    const { fileId } = target;
+    if (!this.workers.has(fileId)) return { fileId, editorClosed: false, editsLost: false };
+    const result = await this.dispatch('discard_editor', () => this.workers.get(fileId) ?? this.create(fileId), entry => entry.worker.discard());
+    return { fileId, ...result };
   }
   /** Routed by fileId, so renders queue behind that file's edits and share its browser slot. */
   render(input: RenderRequest) {

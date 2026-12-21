@@ -7,6 +7,9 @@ import { requestSignal } from './request-context.js';
 import type { WorkerScheduler } from './worker-pool.js';
 import { normalizeRenderRequest, type RenderRequest } from './board-renderer.js';
 
+/** Leaves time for the read itself within a typical 60 s client timeout. */
+const readSaveWaitMs = 20_000;
+
 /** A single file's serial execution and persistence boundary. */
 export class DocumentWorker {
   private readonly documents = new Map<string, DocumentTarget>();
@@ -81,9 +84,20 @@ export class DocumentWorker {
     });
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
-  readSaved<T>(task: () => Promise<T>) {
-    return this.serial('read_document', async () => { await this.adapter.flushPending(); return task(); });
+  /** A stuck editor must not hide saved data. The reader labels what may be missing. */
+  readSaved<T>(task: (unsavedEdits: boolean) => Promise<T>) {
+    return this.serial('read_document', async () => {
+      let unsavedEdits = false;
+      try { await this.adapter.flushPending(readSaveWaitMs); }
+      catch (error) {
+        if (!(error instanceof GatewayError) || error.code !== 'SAVE_UNCONFIRMED') throw error;
+        unsavedEdits = true;
+      }
+      return task(unsavedEdits);
+    });
   }
+  /** Drops the editor and, if saving is stuck, its unsaved edits. */
+  discard() { return this.serial('discard_editor', () => this.adapter.discard()); }
   openPage(handle: string, pageId: string) {
     return this.serial('open_page', async () => {
       if (this.documents.size >= 128) throw new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.');

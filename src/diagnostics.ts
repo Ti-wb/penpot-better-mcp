@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { GatewayError } from './errors.js';
 
-export type Operation = 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'execute_code' | 'flush_document' | 'export_shape' | 'render_boards' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
+export type Operation = 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'execute_code' | 'flush_document' | 'export_shape' | 'render_boards' | 'close_document' | 'discard_editor' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
 type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs' | 'renderMs';
 type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'editor_recycled';
 type RecordSink = (record: Record<string, unknown>) => void;

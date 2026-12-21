@@ -17,7 +17,7 @@ export const readOptionsSchema = z.object({
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type ReadOptions = z.input<typeof readOptionsSchema>;
-export interface SavedDocumentReader { read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>; clear(): void; }
+export interface SavedDocumentReader { read(target: DocumentTarget, options?: ReadOptions, unsavedEdits?: boolean): Promise<CallToolResult>; clear(): void; }
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
@@ -171,13 +171,13 @@ export class BackendReader implements SavedDocumentReader {
       throw new GatewayError('BACKEND_UNAVAILABLE', 'Cannot read from the configured Penpot backend. Check connectivity and the local session.');
     }
   }
-  async read(target: DocumentTarget, input: ReadOptions = {}): Promise<CallToolResult> {
+  async read(target: DocumentTarget, input: ReadOptions = {}, unsavedEdits = false): Promise<CallToolResult> {
     const parsed = readOptionsSchema.safeParse(input);
     if (!parsed.success) throw new GatewayError('INVALID_READ', 'Invalid read options. Check page/shape IDs, fields, pagination and snapshotId.');
     const options = parsed.data;
-    return this.bounded(() => this.readSelected(target, options));
+    return this.bounded(() => this.readSelected(target, options, unsavedEdits));
   }
-  private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>): Promise<CallToolResult> {
+  private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>, unsavedEdits: boolean): Promise<CallToolResult> {
     const {file, snapshotId} = await this.diagnostics.span('backendMs', () => this.savedFile(target.fileId));
     if (options.snapshotId && options.snapshotId !== snapshotId) throw new GatewayError('SNAPSHOT_CHANGED', 'The saved file changed between reads. Restart pagination with the new snapshot.');
     const pageId = options.pageId ?? target.pageId ?? file.data.pages[0];
@@ -187,7 +187,8 @@ export class BackendReader implements SavedDocumentReader {
       const page = file.data.pagesIndex[id];
       return {id, name: page.name, shapeCount: Object.keys(page.objects).length - (Object.hasOwn(page.objects, rootId) ? 1 : 0)};
     });
-    const output: ObjectData = {source: 'backend', consistency: 'saved', snapshotId,
+    const output: ObjectData = {source: 'backend', consistency: 'saved',
+      ...(unsavedEdits ? {unsavedEdits: true, warning: 'This is the last saved version. This file\'s editor holds edits that Penpot has not confirmed as saved, so recent edits may be missing here.'} : {}), snapshotId,
       file: {id: file.id, name: file.name, revision: file.revn, version: file.vern}, pages};
     if (options.view === 'shapes') {
       // Stable ID order plus snapshotId lets callers detect edits between batches.

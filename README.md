@@ -111,6 +111,7 @@ To stop the service, use `docker compose down`. The gateway drains accepted oper
 | `export_shape` | Export PNG/SVG; `mode=fill` exports the original PNG image fill |
 | `render_boards` | Render up to 10 boards of one page as PNGs in one call, from saved data; no handle needed |
 | `close_document` | Confirm saves and release a handle; closing the last handle for a file releases its browser |
+| `discard_editor` | Last resort for a stuck file: close its editor, dropping edits that can no longer be saved; other files are unaffected |
 | `high_level_overview` | Read official usage guidance and gateway instructions |
 | `penpot_api_info` | Look up Plugin API types and members |
 
