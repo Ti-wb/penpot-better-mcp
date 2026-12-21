@@ -5,8 +5,9 @@ import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 import { WorkerPool } from './worker-pool.js';
 import type { ReadOptions, SavedDocumentReader } from './backend-reader.js';
+import { normalizeRenderRequest, type RenderRequest } from './board-renderer.js';
 
-export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
+export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'render' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
 };
 interface Entry { fileId: string; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
@@ -120,6 +121,13 @@ export class Gateway implements GatewayApi {
     } catch (error) { return this.reject<Awaited<ReturnType<SavedDocumentReader['read']>>>('read_document', error); }
     return this.dispatch('read_document', () => this.workers.get(target.fileId) ?? this.create(target.fileId),
       entry => entry.worker.readSaved(() => this.reader!.read(target, options)));
+  }
+  /** Routed by fileId, so renders queue behind that file's edits and share its browser slot. */
+  render(input: RenderRequest) {
+    let request: RenderRequest;
+    try { request = normalizeRenderRequest(input); }
+    catch (error) { return this.reject<Awaited<ReturnType<DocumentWorker['render']>>>('render_boards', error); }
+    return this.dispatch('render_boards', () => this.workers.get(request.fileId) ?? this.create(request.fileId), entry => entry.worker.render(request));
   }
   openPage(handle: string, pageId: string) {
     return this.using(handle, () => this.newHandle('open_page', () => this.dispatch('open_page', () => this.target(handle), async entry => {

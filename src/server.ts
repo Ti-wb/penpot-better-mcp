@@ -5,6 +5,7 @@ import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
 import { gatewayInstructions } from './instructions.js';
 import { readOptionsSchema } from './backend-reader.js';
+import { RENDER_MAX_BOARDS, RENDER_MAX_SCALE, RENDER_MIN_SCALE } from './board-renderer.js';
 
 function json(value: unknown): CallToolResult { return { content: [{ type: 'text', text: JSON.stringify(value) }] }; }
 export function createMcpServer(gateway: GatewayApi) {
@@ -35,6 +36,9 @@ export function createMcpServer(gateway: GatewayApi) {
     if(args.mode==='fill' && args.format!=='png')throw new GatewayError('INVALID_EXPORT','Image fill export supports PNG only.');
     return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode });
   }));
+  server.registerTool('render_boards', { description: `Render up to ${RENDER_MAX_BOARDS} boards (or other shapes) of one page as PNGs in a single call, much faster than export_shape per board. Needs no documentHandle. Uses Penpot's own render page with saved data, after earlier writes in this gateway are saved; other editors' unsaved changes are not shown. scale is the pixel ratio (${RENDER_MIN_SCALE}-${RENDER_MAX_SCALE}, default 1). Returns a JSON summary first; each board lists its image (content index), width and height, or its own error. Split larger sets into several calls.`,
+    inputSchema: { fileId: z.string().uuid(), pageId: z.string().uuid(), boardIds: z.array(z.string().uuid()).min(1).max(RENDER_MAX_BOARDS), scale: z.number().min(RENDER_MIN_SCALE).max(RENDER_MAX_SCALE).default(1) },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } }, safe(args => gateway.render(args)));
   server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Keeps this file\'s editor while its other handles remain; closes only this file\'s browser when its last handle is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));
   server.registerTool('high_level_overview', { description: 'Read the upstream Penpot Plugin API overview with managed-browser instructions.', inputSchema: {}, annotations: { readOnlyHint: true } }, safe(async () => {
     const result = await gateway.documentation('high_level_overview', {});
