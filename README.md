@@ -77,6 +77,9 @@ Edit these settings in `.env`. The supplied [compose.yaml](compose.yaml) passes 
 | `PENPOT_BASE_URL` | Required | Set your Penpot origin, without a file path. Use HTTPS except for loopback test sites; login uses this same value. |
 | `PENPOT_MAX_WORKERS` | `2` | Resident file browsers, from `1` to `16`. More allows more parallel files and consumes more CPU/RAM. |
 | `PENPOT_IDLE_MS` | `600000` (10 min) | Idle time before browser reclamation; minimum `1000`. A shorter interval releases resources sooner but causes more editor reloads. |
+| `PENPOT_TIMEOUT_MS` | `120000` | Limit for one plugin call. Keep it below your MCP client's own timeout (`55000` for a 60 s client). Calls queued longer than this return `QUEUE_TIMEOUT` and never run. |
+| `PENPOT_HANDLE_TTL_MS` | `3600000` (1 h) | Unused document handles are released after this. When a file has no handles left, its browser closes after saving. |
+| `PENPOT_EDITOR_MAX_MS` | `3600000` (1 h) | Editor age after which the next call reloads it, once its edits are saved. An editor whose layout work is stalled is reloaded sooner. |
 | `PENPOT_DIAGNOSTICS` | `true` | Set `false` to disable routine operation logs; shutdown failure logs remain available. |
 | `GATEWAY_PORT` | `4545` | Host HTTP port. Update the client endpoint when changing it. |
 | `GATEWAY_HTTP_URL` | Example in `.env.example` | MCP client endpoint; keep its port aligned with `GATEWAY_PORT`. It does not configure the container listener. |

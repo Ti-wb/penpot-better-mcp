@@ -11,7 +11,7 @@ function adapterWith(editor: Record<string, unknown>) {
   const adapter = new HeadlessAdapter(loadConfig({}));
   Object.assign(adapter, {client: {callTool: async () => ok, close: async () => {}}, browser: {isConnected: () => true, close: async () => {}},
     editor: {target: {fileId: 'file'}, file: {epoch: 0, handles: 1}, ready: true, lost: false, lostWrites: false, pending: true, saves: new Set(),
-      saveActivity: 0, saveFailed: false, needsSaveCheck: true, ...editor}});
+      saveActivity: 0, saveFailed: false, needsSaveCheck: true, openedAt: Date.now(), stalled: false, ...editor}});
   return adapter;
 }
 async function settle(t: test.TestContext, promise: Promise<unknown>) {
@@ -28,7 +28,7 @@ test('a crashed page cannot hold a finished call in console cleanup', async t =>
 
 test('a frozen page reports an unconfirmed save instead of waiting forever', async t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
-  const adapter = adapterWith({page: {isClosed: () => false, locator: () => ({count: never})}});
+  const adapter = adapterWith({page: {isClosed: () => false, evaluate: never}});
   const {error} = await settle(t, adapter.flushPending());
   assert(error instanceof GatewayError); assert.equal(error.code, 'SAVE_UNCONFIRMED');
 });

@@ -3,6 +3,7 @@ import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { parseDocument, targetPage, type DocumentTarget } from './document.js';
 import { GatewayError } from './errors.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
+import { requestSignal } from './request-context.js';
 import type { WorkerScheduler } from './worker-pool.js';
 import { normalizeRenderRequest, type RenderRequest } from './board-renderer.js';
 
@@ -13,10 +14,24 @@ export class DocumentWorker {
   private pending = 0;
   private idle?: NodeJS.Timeout;
   private stopping = false;
-  constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler) {}
+  constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler, private readonly queueTimeoutMs = Infinity) {}
   get documentCount() { return this.documents.size; }
 
   private async closeAdapter() { await this.adapter.close(); this.scheduler?.closed(); }
+
+  /**
+   * Clients stop waiting long before a deep queue drains, then often resend.
+   * Running such work late would apply an edit twice, so drop it unstarted.
+   */
+  private assertWanted(operation: Operation, queuedAt: number) {
+    if (operation === 'close_document') return;
+    if (requestSignal.getStore()?.aborted) throw new GatewayError('CANCELLED', 'The client disconnected before this call started. Nothing ran.');
+    if (performance.now() - queuedAt > this.queueTimeoutMs) throw new GatewayError('QUEUE_TIMEOUT', 'This call waited too long behind other calls for the same file. Nothing ran, so retrying is safe.');
+  }
+  /** Nobody will receive this handle, so nobody could ever close it. */
+  private assertReceivable() {
+    if (requestSignal.getStore()?.aborted) throw new GatewayError('CANCELLED', 'The client disconnected before receiving this handle, so it was released.');
+  }
 
   private serial<T>(operation: Operation, task: () => Promise<T>): Promise<T> {
     if (this.stopping) return Promise.reject(new GatewayError('SHUTTING_DOWN', 'The worker is shutting down.'));
@@ -24,7 +39,10 @@ export class DocumentWorker {
     const queuedAt = performance.now(), queuedAhead = this.pending;
     clearTimeout(this.idle); this.pending++;
     const result = this.queue.then(async () => {
-      try { return await this.diagnostics.run(operation, queuedAt, queuedAhead, () => this.scheduler ? this.scheduler.run(operation, task) : task(), this.scheduler?.id); }
+      try { return await this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
+        this.assertWanted(operation, queuedAt);
+        return this.scheduler ? this.scheduler.run(operation, task) : task();
+      }, this.scheduler?.id); }
       finally {
         this.pending--;
         this.scheduleIdle();
@@ -56,6 +74,7 @@ export class DocumentWorker {
       try {
         const result = await this.adapter.open(target);
         if (result.isError) { this.adapter.release(target); return { result }; }
+        this.assertReceivable();
         const documentHandle = randomUUID(); this.documents.set(documentHandle, target);
         return { documentHandle, fileId: target.fileId, pageId: target.pageId, result };
       } catch (error) { this.adapter.release(target); throw error; }
@@ -72,6 +91,7 @@ export class DocumentWorker {
       try {
         const result = await this.adapter.openPage(source, target);
         if (result.isError) { this.adapter.release(target); return { result }; }
+        this.assertReceivable();
         const documentHandle = randomUUID(); this.documents.set(documentHandle, target);
         return { documentHandle, fileId: target.fileId, pageId: target.pageId, result };
       } catch (error) { this.adapter.release(target); throw error; }

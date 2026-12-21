@@ -10,6 +10,7 @@ import { normalizeRenderRequest, type RenderRequest } from './board-renderer.js'
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'render' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
 };
+export interface GatewayLimits { /** Unused handles expire after this. */ handleTtlMs?: number; /** Calls queued longer than this are dropped unstarted. */ queueTimeoutMs?: number; }
 interface Entry { fileId: string; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 interface Handle { entry: Entry; active: number; usedAt: number; }
 
@@ -25,10 +26,12 @@ export class Gateway implements GatewayApi {
   private stopping = false;
   private drained?: () => void;
   private closing?: Promise<void>;
+  private sweeper?: NodeJS.Timeout;
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
-    private readonly reader?: SavedDocumentReader) {
+    private readonly reader?: SavedDocumentReader, private readonly limits: GatewayLimits = {}) {
     this.pool = new WorkerPool(maxWorkers, diagnostics);
+    this.startSweeper();
   }
   private adapter(fileId?: string) {
     const adapter = this.createAdapter(fileId);
@@ -38,7 +41,7 @@ export class Gateway implements GatewayApi {
   private create(fileId: string): Entry {
     const adapter = this.adapter(fileId);
     const entry = { fileId, pending: 0, worker: new DocumentWorker(adapter, this.baseUrl, this.idleMs, this.diagnostics,
-      this.pool.register(() => adapter.close(), () => adapter.hasResources)) };
+      this.pool.register(() => adapter.close(), () => adapter.hasResources), this.limits.queueTimeoutMs) };
     this.workers.set(fileId, entry); return entry;
   }
   private reject<T>(operation: Operation, error: unknown): Promise<T> {
@@ -92,10 +95,22 @@ export class Gateway implements GatewayApi {
     let oldest: [string, Handle] | undefined;
     for (const item of this.handles) if (!item[1].active && (!oldest || item[1].usedAt < oldest[1].usedAt)) oldest = item;
     if (!oldest || performance.now() - oldest[1].usedAt < this.idleMs) return;
-    const [handle, { entry }] = oldest;
+    this.forget(oldest[0], oldest[1].entry);
+  }
+  private forget(handle: string, entry: Entry) {
     this.handles.delete(handle); entry.worker.release(handle);
     // An emptied worker still confirms its saves before closing its browser.
     this.disposeEmpty(entry);
+  }
+  private startSweeper() {
+    const ttl = this.limits.handleTtlMs;
+    if (!ttl || !Number.isFinite(ttl)) return;
+    this.sweeper = setInterval(() => {
+      if (this.stopping) return;
+      for (const [handle, held] of [...this.handles]) {
+        if (!held.active && performance.now() - held.usedAt >= ttl) this.forget(handle, held.entry);
+      }
+    }, Math.min(ttl, 60_000)).unref();
   }
   private async newHandle<T extends {documentHandle?: string}>(operation: Operation, task: () => Promise<T>, source?: string) {
     if (this.handles.size + this.opening >= 128 && (source === undefined || this.handles.has(source))) this.releaseIdleHandle();
@@ -172,6 +187,7 @@ export class Gateway implements GatewayApi {
     if (this.docs && results[entries.length].status === 'fulfilled') this.docs = undefined;
     const failure = results.find(result => result.status === 'rejected');
     if (failure?.status === 'rejected') { this.stopping = false; throw failure.reason; }
+    clearInterval(this.sweeper);
     this.handles.clear(); this.workers.clear();
     this.reader?.clear();
   }

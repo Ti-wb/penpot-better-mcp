@@ -28,7 +28,18 @@ interface Editor {
   saveActivity: number;
   saveFailed: boolean;
   needsSaveCheck: boolean;
+  openedAt: number;
+  /** A call waited out Penpot's layout deadline, so every later call would too. */
+  stalled: boolean;
 }
+
+// Penpot's plugin waits for pending layout work before running any script and
+// silently gives up after 30 s. Work that never drains delays EVERY later call
+// by 30 s until the editor is reloaded.
+const layoutStallMs = 29_500;
+const maxSaveWaitMs = 30_000;
+const minSaveWaitMs = 5_000;
+const forcedCloseMs = 10_000;
 
 /** Chromium never answers some calls once a page has crashed or frozen. */
 async function within<T>(ms: number, task: Promise<T>): Promise<T> {
@@ -115,6 +126,7 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private async upstreamCall(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const client = await this.upstream();
+    const startedAt = Date.now();
     try {
       const result = normalizeUpstreamResult(CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs })));
       if (isUpstreamTaskTimeout(result)) throw new Error('Official plugin task timed out');
@@ -122,6 +134,7 @@ export class HeadlessAdapter implements DesignAdapter {
       // console cache retains returned object graphs even after GC (over 1 GiB
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
+      if (this.editor && Date.now() - startedAt >= layoutStallMs) this.editor.stalled = true;
       const devtools = this.editor?.devtools;
       if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
       return result;
@@ -186,9 +199,27 @@ export class HeadlessAdapter implements DesignAdapter {
     return this.diagnostics.span('activationMs', () => this.activateEditor(target, verify));
   }
 
+  /** Reloads a stalled or old editor, but only after its edits are confirmed saved. */
+  private async recycle() {
+    const editor = this.editor;
+    if (!editor?.ready || editor.lost) return;
+    const ageMs = Date.now() - editor.openedAt;
+    if (!editor.stalled && ageMs < this.config.editorMaxMs) return;
+    const reason = editor.stalled ? 'stalled' : 'age';
+    try { await this.close(); }
+    catch (error) {
+      if (this.editor !== editor || editor.lost) throw error;
+      // Unsaved work outranks a fresh editor. Keep it and try again later.
+      editor.stalled = false; editor.openedAt = Date.now();
+      return;
+    }
+    this.diagnostics.lifecycle('editor_recycled', false, { reason, ageMs });
+  }
+
   private async activateEditor(target: DocumentTarget, verify: boolean) {
     this.observeLoss();
     if (this.editor?.lost) await this.close(true);
+    await this.recycle();
     await this.launch();
     const binding = this.binding(target);
     // execute_code checks identity inside the dispatched script, avoiding an
@@ -212,7 +243,7 @@ export class HeadlessAdapter implements DesignAdapter {
     try {
       const page = await this.context!.newPage();
       const editor: Editor = { target, file: binding.file, page, ready: false, lost: false, lostWrites: false,
-        pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true };
+        pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true, openedAt: Date.now(), stalled: false };
       this.editor = editor;
       page.on('close', () => this.markLost(editor));
       page.on('crash', () => this.markLost(editor));
@@ -289,31 +320,51 @@ export class HeadlessAdapter implements DesignAdapter {
     } catch { return false; }
   }
 
-  private waitForSave() {
-    return this.diagnostics.span('saveMs', () => this.confirmSave());
+  private waitForSave(limitMs = maxSaveWaitMs) {
+    return this.diagnostics.span('saveMs', () => this.confirmSave(limitMs));
   }
 
-  private async confirmSave() {
+  private saveState(editor: Editor, deadline: number) {
+    return within(Math.max(1, deadline - Date.now()), editor.page.evaluate(() => ({
+      saved: !!document.querySelector('[class*="__saved-status"]'),
+      unsaved: window.onbeforeunload != null,
+    })));
+  }
+
+  private async confirmSave(limitMs: number) {
     this.observeLoss();
     const editor = this.editor;
     if (!editor) return;
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Open a new handle and inspect saved data.', true);
     if (editor.lost || !editor.ready) return;
-    if (!editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
-    // Penpot 2.18.x debounces its "pending" indicator by 200 ms. A single
-    // saved-status lookup can therefore see the previous save and lose edits
-    // when we close the page. Require a stable indicator beyond that debounce,
-    // with no unfinished or failed update-file request, before releasing it.
-    let stableSince = Date.now();
+    // The "saved" indicator alone is not proof. Penpot buffers edits for 3 s
+    // before queueing them, and an edit made while an earlier save is in flight
+    // stays in that buffer when the indicator turns to "saved". Penpot sets its
+    // leave-page guard (window.onbeforeunload) for buffered AND queued edits,
+    // and only drops a queued edit once the server acknowledged it.
+    //
+    // Late layout work can also edit after an earlier confirmation, so even a
+    // clean editor gets one look. Otherwise require a stable state beyond the
+    // indicator's 200 ms debounce, with no unfinished or failed request.
+    const deadline = Date.now() + limitMs;
+    let stableMs = 0, last = Date.now();
     let activity = editor.saveActivity;
-    const deadline = Date.now() + 30_000;
     try {
       while (Date.now() < deadline) {
-        const saved = await within(deadline - Date.now(), editor.page.locator('[class*="__saved-status"]').count());
+        const { saved, unsaved } = await this.saveState(editor, deadline);
         this.observeLoss();
         if (editor.lost || this.editor !== editor) break;
-        if (!saved || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) stableSince = Date.now();
-        else if (Date.now() - stableSince >= 750) { editor.needsSaveCheck = false; editor.pending = false; return; }
+        const now = Date.now();
+        if (!saved || unsaved || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) {
+          stableMs = 0; editor.needsSaveCheck = true;
+          if (unsaved) editor.pending = true;
+        } else {
+          if (!editor.needsSaveCheck) return;
+          // A frozen page cannot run its own timers. Do not count that time.
+          stableMs += Math.min(now - last, 100);
+          if (stableMs >= 750) { editor.needsSaveCheck = false; editor.pending = false; return; }
+        }
+        last = now;
         activity = editor.saveActivity;
         await new Promise(r => setTimeout(r, 50));
       }
@@ -381,19 +432,25 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
 
   async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait') {
     this.assertCertain(target);
+    const startedAt = Date.now();
     await this.activate(target, false);
     this.assertCertain(target);
     this.editor!.needsSaveCheck = true; this.editor!.pending = true;
     const result = await this.checkedCall(target, code);
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
-    if (save === 'wait') await this.waitForSave();
+    // Stay inside the call budget: a client that gave up cannot see the outcome.
+    // The editor stays open, so a later flush can still confirm a slow save.
+    if (save === 'wait') await this.waitForSave(Math.min(maxSaveWaitMs, Math.max(minSaveWaitMs, this.config.timeoutMs - (Date.now() - startedAt))));
     this.assertCertain(target);
     return { ...result, _meta: { ...result._meta, saveState: save === 'wait' ? 'confirmed' : 'not_confirmed' } };
   }
 
   async flush(target: DocumentTarget): Promise<CallToolResult> {
     this.assertCertain(target);
-    await this.activate(target);
+    // Saving is file-wide. An open editor needs no page switch or plugin call,
+    // which could itself wait 30 s for stalled layout work.
+    const editor = this.editor;
+    if (!editor?.ready || editor.lost || editor.target.fileId !== target.fileId) await this.activate(target);
     this.assertCertain(target);
     await this.waitForSave();
     this.assertCertain(target);
@@ -444,10 +501,12 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const context = this.context; this.context = undefined;
     const browser = this.browser; this.browser = undefined;
     const client = this.client; this.client = undefined;
-    await context?.close().catch(() => {});
+    // A frozen page can delay closing for minutes and hold this file's queue.
+    const bounded = (task: Promise<void> | undefined) => (task && force ? within(forcedCloseMs, task) : task)?.catch(() => {});
+    await bounded(context?.close());
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();
-    await browser?.close().catch(() => {});
+    await bounded(browser?.close());
     await client?.close().catch(() => {});
     if (browser) this.diagnostics.lifecycle('browser_closed', force);
     if (saveError) throw saveError;

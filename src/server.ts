@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
 import { gatewayInstructions } from './instructions.js';
+import { requestSignal } from './request-context.js';
 import { readOptionsSchema } from './backend-reader.js';
 import { RENDER_MAX_BOARDS, RENDER_MAX_SCALE, RENDER_MIN_SCALE } from './board-renderer.js';
 
@@ -12,8 +13,8 @@ export function createMcpServer(gateway: GatewayApi) {
   const server = new McpServer({ name: 'penpot-better-mcp', version: '0.1.0' }, {
     instructions: gatewayInstructions,
   });
-  const safe = <T>(fn: (args: T) => Promise<CallToolResult>) => async (args: T) => {
-    try { return await fn(args); } catch (error) { return { ...json(publicError(error)), isError: true }; }
+  const safe = <T>(fn: (args: T) => Promise<CallToolResult>) => async (args: T, extra?: { signal: AbortSignal }) => {
+    try { return await (extra ? requestSignal.run(extra.signal, () => fn(args)) : fn(args)); } catch (error) { return { ...json(publicError(error)), isError: true }; }
   };
   const handle = { documentHandle: z.string().uuid() };
   if (gateway.read) server.registerTool('read_document', {

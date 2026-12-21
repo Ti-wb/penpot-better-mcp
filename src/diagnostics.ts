@@ -4,7 +4,7 @@ import { GatewayError } from './errors.js';
 
 export type Operation = 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'execute_code' | 'flush_document' | 'export_shape' | 'render_boards' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
 type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs' | 'renderMs';
-type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected';
+type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'editor_recycled';
 type RecordSink = (record: Record<string, unknown>) => void;
 interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; renderMs: number; backendCalls: number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
 interface Scope { requestId: string; operation: Operation; workerId?: string; timing: Timing; phase?: Phase; live: { value: boolean }; }
@@ -74,9 +74,9 @@ export class Diagnostics {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (scope?.live.value) scope.timing[name]++;
   }
-  lifecycle(event: Lifecycle, forced = false) {
+  lifecycle(event: Lifecycle, forced = false, details: { reason?: 'stalled' | 'age'; ageMs?: number } = {}) {
     if (!this.sink) return;
     const scope = this.context.getStore();
-    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, nodeRssBytes: process.memoryUsage().rss });
+    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, ...details, nodeRssBytes: process.memoryUsage().rss });
   }
 }

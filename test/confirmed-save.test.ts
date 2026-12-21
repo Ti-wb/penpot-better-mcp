@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { loadConfig } from '../src/config.js';
+import { GatewayError } from '../src/errors.js';
+import { HeadlessAdapter } from '../src/headless-adapter.js';
+
+const target = {url: 'https://penpot.example/#/workspace', fileId: 'file'};
+const text = (value: unknown) => ({content: [{type: 'text' as const, text: JSON.stringify(value)}]});
+/** `state` is what the page shows: the header indicator and Penpot's leave-page guard. */
+function setup(state: () => Promise<{saved: boolean; unsaved: boolean}>, editor: Record<string, unknown> = {}, config = {}) {
+  const page = Object.assign(new EventEmitter(), {isClosed: () => false, evaluate: state, close: async () => {}});
+  const live = {target, file: {epoch: 0, handles: 1}, page, ready: true, lost: false, lostWrites: false, pending: true,
+    saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true, openedAt: Date.now(), stalled: false, ...editor};
+  const closed = {browser: 0};
+  const adapter = new HeadlessAdapter({...loadConfig({}), ...config});
+  Object.assign(adapter, {editor: live, files: new Map([['file', live.file]]), context: {close: async () => {}},
+    client: {callTool: async () => text({result: 1}), close: async () => {}},
+    browser: {isConnected: () => true, close: async () => { closed.browser++; }}});
+  return {adapter, live, closed};
+}
+const code = (expected: string) => (error: unknown) => error instanceof GatewayError && error.code === expected;
+
+test('a "saved" indicator does not confirm edits that Penpot still buffers', async () => {
+  const from = Date.now();
+  const {adapter} = setup(async () => ({saved: true, unsaved: Date.now() - from < 1500}));
+  await adapter.flush(target);
+  assert(Date.now() - from >= 1500 + 700, 'flush confirmed while edits were buffered');
+});
+
+test('edits that never leave the buffer are reported, never confirmed', async () => {
+  const {adapter, live} = setup(async () => ({saved: true, unsaved: true}), {}, {timeoutMs: 1000});
+  await assert.rejects(adapter.execute(target, 'edit', 'wait'), code('SAVE_UNCONFIRMED'));
+  assert.equal(live.pending, true);
+});
+
+test('late edits after a confirmation are noticed by the next flush', async () => {
+  const from = Date.now();
+  const {adapter} = setup(async () => ({saved: true, unsaved: Date.now() - from < 600}), {needsSaveCheck: false, pending: false});
+  await adapter.flush(target);
+  assert(Date.now() - from >= 1300);
+});
+
+test('time while the page is frozen does not count as stable', async () => {
+  let polls = 0;
+  const {adapter} = setup(async () => { if (++polls === 2) await new Promise(r => setTimeout(r, 900)); return {saved: true, unsaved: polls === 3}; });
+  await adapter.flush(target);
+  assert(polls > 8, `confirmed after ${polls} looks`);
+});
+
+test('flushing an open editor makes no plugin call', async () => {
+  const {adapter} = setup(async () => ({saved: true, unsaved: false}));
+  Object.assign(adapter, {client: {callTool: () => assert.fail('plugin call'), close: async () => {}}});
+  assert.match(JSON.stringify(await adapter.flush(target)), /saved\\":true/);
+});
+
+for (const [name, editor] of [['stalled', {stalled: true}], ['old', {openedAt: Date.now() - 7_200_000}]] as const) {
+  test(`a ${name} editor is replaced only once its edits are saved`, async () => {
+    const relaunch = new Error('relaunched');
+    let unsaved = true;
+    const {adapter, live, closed} = setup(async () => ({saved: true, unsaved}), {...editor});
+    Object.assign(adapter, {launch: async () => { throw relaunch; }});
+    const running = adapter.open(target);
+    running.catch(() => {});
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(closed.browser, 0); unsaved = false;
+    await assert.rejects(running, relaunch);
+    assert.equal(closed.browser, 1); assert.equal(live.lostWrites, false); assert.equal(live.file.epoch, 0);
+  });
+}
+
+test('a call that waits out the layout deadline marks the editor as stalled', async t => {
+  t.mock.timers.enable({apis: ['Date']});
+  const {adapter, live} = setup(async () => ({saved: true, unsaved: false}));
+  let took = 5_000;
+  Object.assign(adapter, {client: {callTool: async () => { t.mock.timers.tick(took); return text({result: 1}); }, close: async () => {}}});
+  await adapter.execute(target, 'quick', 'deferred'); assert.equal(live.stalled, false);
+  took = 30_050;
+  await adapter.execute(target, 'stalled', 'deferred'); assert.equal(live.stalled, true);
+});

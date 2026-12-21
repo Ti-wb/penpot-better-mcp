@@ -146,3 +146,14 @@ test('saved reads launch no browser, share the write/save queue and allow other 
     await assert.rejects(g.read(url().replace(base,'https://evil.example')),code('SITE_NOT_ALLOWED'));
   }finally{release.resolve();await g.shutdown();}
 });
+
+test('a read waits out a short backend restart, and reports a longer one as safe to retry',async()=>{
+  let calls=0;
+  const f=await fixture(async()=>++calls<2?new Response('bad gateway',{status:502}):response());
+  const slow=new BackendReader({baseUrl:base,storageState:f.storageState,timeoutMs:3000},f.diagnostics,async()=>++calls<3?new Response('bad gateway',{status:502}):response());
+  try {
+    // The 1 s budget leaves no room for a retry.
+    await assert.rejects(f.reader.read(target),code('BACKEND_UNAVAILABLE'));assert.equal(calls,1);
+    assert.equal(data(await slow.read(target)).pages[0].shapeCount,3);assert.equal(calls,3);
+  } finally {await f.close();}
+});
