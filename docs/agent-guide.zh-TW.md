@@ -18,6 +18,16 @@ Handle 綁定檔案與頁面。每次 `open_page` 都產生新 handle，請關�
 
 關閉 handle 會確認待儲存工作；同檔仍有其他 handles 時保留編輯器，最後一個關閉才釋放瀏覽器。可查看 `browserReleased`、`remainingFileHandles` 與全域 `remainingHandles`。預設閒置十分鐘也會回收瀏覽器，保留的 handle 可在下次呼叫時重新開啟。
 
+## 渲染 board
+
+要查看多個 board 時，請呼叫 `render_boards({fileId, pageId, boardIds, scale})`，不要逐一呼叫 `export_shape`。它不需 handle，也不影響編輯器或 Plugin 狀態：Gateway 會以已儲存的登入工作階段，在獨立的瀏覽器 context 中開啟 Penpot 自己的 `render.html`（Penpot exporter 使用的頁面）。
+
+- 每次最多 10 個 board ID（其他圖形 ID 也可以）；更多請分次呼叫。每次呼叫約在 45 秒內結束，來不及完成的 board 回傳 `RENDER_TIMEOUT`。
+- `scale` 為像素比例，0.25–4（預設 1）。在該比例下任一邊超過 16,384 px 會回傳 `BOARD_TOO_LARGE`；單次呼叫的圖片總計上限 32 MB（`RESPONSE_TOO_LARGE`）。
+- 第一個 content 項目是 JSON 摘要。`boards` 依請求順序列出，每項包含 `image`（其 PNG 在 `content` 中的索引）、`width`、`height`，或各自的 `error`。只有全部失敗時整個呼叫才是錯誤（`RENDER_FAILED`）。
+- `BOARD_NOT_RENDERED` 表示該 ID 不是此頁的圖形；錯誤的 ID 會單獨重試，不會連累同批其他 board。
+- 渲染的是已儲存資料。會先儲存此 Gateway 對同一檔案的先前寫入；其他編輯者尚未儲存的變更不會出現。SVG、圖片填色或目前選取範圍請用 `export_shape`。
+
 ## 多 Agent 協作
 
 所有 Agent 請連到**同一個 HTTP endpoint**。不同檔案在瀏覽器容量內平行執行，同檔所有頁面共用佇列。預設保留兩個瀏覽器，確認儲存後才回收閒置檔案。個別 client 斷線不會關閉其他 client 的 handles；獨立 Gateway 或 stdio processes 不共用鎖。

@@ -77,6 +77,9 @@ Edit these settings in `.env`. The supplied [compose.yaml](compose.yaml) passes 
 | `PENPOT_BASE_URL` | Required | Set your Penpot origin, without a file path. Use HTTPS except for loopback test sites; login uses this same value. |
 | `PENPOT_MAX_WORKERS` | `2` | Resident file browsers, from `1` to `16`. More allows more parallel files and consumes more CPU/RAM. |
 | `PENPOT_IDLE_MS` | `600000` (10 min) | Idle time before browser reclamation; minimum `1000`. A shorter interval releases resources sooner but causes more editor reloads. |
+| `PENPOT_TIMEOUT_MS` | `120000` | Limit for one plugin call. Keep it below your MCP client's own timeout (`55000` for a 60 s client). Calls queued longer than this return `QUEUE_TIMEOUT` and never run. |
+| `PENPOT_HANDLE_TTL_MS` | `3600000` (1 h) | Unused document handles are released after this. When a file has no handles left, its browser closes after saving. |
+| `PENPOT_EDITOR_MAX_MS` | `3600000` (1 h) | Editor age after which the next call reloads it, once its edits are saved. An editor whose layout work is stalled is reloaded sooner. |
 | `PENPOT_DIAGNOSTICS` | `true` | Set `false` to disable routine operation logs; shutdown failure logs remain available. |
 | `GATEWAY_PORT` | `4545` | Host HTTP port. Update the client endpoint when changing it. |
 | `GATEWAY_HTTP_URL` | Example in `.env.example` | MCP client endpoint; keep its port aligned with `GATEWAY_PORT`. It does not configure the container listener. |
@@ -106,11 +109,15 @@ To stop the service, use `docker compose down`. The gateway drains accepted oper
 | `execute_code` | Read or modify designs through the official Plugin API |
 | `flush_document` | Confirm pending batch changes are saved |
 | `export_shape` | Export PNG/SVG; `mode=fill` exports the original PNG image fill |
+| `render_boards` | Render up to 10 boards of one page as PNGs in one call, from saved data; no handle needed |
 | `close_document` | Confirm saves and release a handle; closing the last handle for a file releases its browser |
+| `discard_editor` | Last resort for a stuck file: close its editor, dropping edits that can no longer be saved; other files are unaffected |
 | `high_level_overview` | Read official usage guidance and gateway instructions |
 | `penpot_api_info` | Look up Plugin API types and members |
 
 For saved-data reads, start with `read_document({url})`; see the [browserless read guide](docs/browserless-reads.md) for pagination and field selection. For editing, open a document, read the API guidance, inspect the design, then make focused edits. `execute_code` defaults to `save="wait"`. For frequent reads or batched writes, `save="deferred"` avoids waiting for save confirmation on every call; finish writes with `flush_document`. A deferred reply confirms execution, not persistence.
+
+To preview or check several boards, prefer `render_boards({fileId, pageId, boardIds, scale})` over one `export_shape` per board. It renders with Penpot's own `render.html` in a separate page of the gateway's browser, so each board gets its own PNG or error and the editor and plugin state are left alone. See the [agent guide](docs/agent-guide.md#rendering-boards).
 
 For multi-agent work, put dependent read/compute/write steps in one `execute_code` call. Scheduling protects individual calls, not an entire agent workflow or a transaction. It does not lock human editors or other gateways. On `EXECUTION_UNKNOWN` or `SAVE_UNCONFIRMED`, open a fresh handle and read back before deciding what to do; do not blindly replay writes. See the [agent guide](docs/agent-guide.md).
 
@@ -118,7 +125,7 @@ For multi-agent work, put dependent read/compute/write steps in one `execute_cod
 
 - One logged-in user and one Penpot site per gateway. Supported inputs are **workspace URLs**; viewer/share links and access to other sites are not supported.
 - A valid browser session is required. Automatic SSO/MFA login and multi-tenant isolation are not implemented; an existing authorized Playwright `storageState` can be supplied as `.state/session.json`.
-- Per gateway: up to 128 handles and 128 accepted operations, with 32 operations per file. A full operation queue returns `BUSY`; JavaScript is limited to 100,000 characters and HTTP request bodies to 1 MB.
+- Per gateway: up to 128 handles and 128 accepted operations, with 32 operations per file. At the handle limit, a new handle replaces the least recently used one that has been unused for `PENPOT_IDLE_MS`; if none qualifies, opening returns `DOCUMENT_LIMIT`. A full operation queue returns `BUSY`; JavaScript is limited to 100,000 characters and HTTP request bodies to 1 MB.
 - The gateway forwards Plugin API operations within the deployed plugin's permissions. This does not mean every API method has been verified. Editing uses Chromium. `read_document` exposes saved backend JSON, not computed Plugin state or rendered images.
 
 ## Roadmap

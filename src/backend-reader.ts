@@ -17,7 +17,7 @@ export const readOptionsSchema = z.object({
   snapshotId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type ReadOptions = z.input<typeof readOptionsSchema>;
-export interface SavedDocumentReader { read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>; clear(): void; }
+export interface SavedDocumentReader { read(target: DocumentTarget, options?: ReadOptions, unsavedEdits?: boolean): Promise<CallToolResult>; clear(): void; }
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
@@ -25,6 +25,8 @@ interface FileData { id: string; name: string; revn: number; vern: number; data:
 interface CachedFile { raw: Buffer; etag: string; snapshotId: string; }
 const rootId = '00000000-0000-0000-0000-000000000000';
 const defaultFields = ['id', 'name', 'type', 'parentId', 'frameId', 'x', 'y', 'width', 'height', 'rotation', 'hidden', 'shapes'];
+/** Reverse proxy answers while the backend is down or booting. */
+const starting = new Set([502, 503, 504]);
 const maxResponseBytes = 32 * 1024 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
 
@@ -107,6 +109,21 @@ export class BackendReader implements SavedDocumentReader {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     return Buffer.concat(chunks, bytes);
   }
+  /** Reads are safe to repeat, so wait out a short backend restart. */
+  private async fetchReady(url: URL, init: RequestInit): Promise<Response> {
+    const deadline = Date.now() + this.config.timeoutMs;
+    for (let delayMs = 1000; ; delayMs = Math.min(delayMs * 2, 8000)) {
+      const canRetry = Date.now() + delayMs < deadline;
+      try {
+        const response = await this.fetcher(url, { ...init, signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+        if (!canRetry || !starting.has(response.status)) return response;
+        await response.body?.cancel();
+      } catch (error) {
+        if (!canRetry || (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
   private async savedFile(fileId: string): Promise<{file: FileData; snapshotId: string}> {
     const url = new URL('/api/rpc/command/get-file', this.config.baseUrl);
     let fingerprint: string | undefined;
@@ -116,8 +133,8 @@ export class BackendReader implements SavedDocumentReader {
       if (fingerprint !== this.authFingerprint) { this.clear(); this.authFingerprint = fingerprint; }
       const cached = this.cache.get(fileId);
       this.diagnostics.count('backendCalls');
-      const response = await this.fetcher(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs),
+      const response = await this.fetchReady(url, {
+        method: 'POST', redirect: 'error',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', Cookie: cookie,
           ...(cached ? {'If-None-Match': cached.etag} : {}) },
         // Omitting features asks Penpot to resolve pointer/objects maps on the server.
@@ -133,6 +150,7 @@ export class BackendReader implements SavedDocumentReader {
           if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session has expired. Renew the local login.');
           if (response.status === 403 || response.status === 404) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'The file is unavailable or this account lacks read permission.');
           if (response.status === 429) throw new GatewayError('BACKEND_BUSY', 'Penpot is rate limiting reads. Reduce concurrency and retry later.');
+          if (starting.has(response.status)) throw new GatewayError('BACKEND_UNAVAILABLE', 'Penpot is not ready yet; it may still be starting. Retrying this read is safe.');
           throw new GatewayError('BACKEND_READ_FAILED', 'Penpot rejected the saved-file read. Check server compatibility and availability.');
         }
         if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
@@ -153,13 +171,13 @@ export class BackendReader implements SavedDocumentReader {
       throw new GatewayError('BACKEND_UNAVAILABLE', 'Cannot read from the configured Penpot backend. Check connectivity and the local session.');
     }
   }
-  async read(target: DocumentTarget, input: ReadOptions = {}): Promise<CallToolResult> {
+  async read(target: DocumentTarget, input: ReadOptions = {}, unsavedEdits = false): Promise<CallToolResult> {
     const parsed = readOptionsSchema.safeParse(input);
     if (!parsed.success) throw new GatewayError('INVALID_READ', 'Invalid read options. Check page/shape IDs, fields, pagination and snapshotId.');
     const options = parsed.data;
-    return this.bounded(() => this.readSelected(target, options));
+    return this.bounded(() => this.readSelected(target, options, unsavedEdits));
   }
-  private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>): Promise<CallToolResult> {
+  private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>, unsavedEdits: boolean): Promise<CallToolResult> {
     const {file, snapshotId} = await this.diagnostics.span('backendMs', () => this.savedFile(target.fileId));
     if (options.snapshotId && options.snapshotId !== snapshotId) throw new GatewayError('SNAPSHOT_CHANGED', 'The saved file changed between reads. Restart pagination with the new snapshot.');
     const pageId = options.pageId ?? target.pageId ?? file.data.pages[0];
@@ -169,7 +187,8 @@ export class BackendReader implements SavedDocumentReader {
       const page = file.data.pagesIndex[id];
       return {id, name: page.name, shapeCount: Object.keys(page.objects).length - (Object.hasOwn(page.objects, rootId) ? 1 : 0)};
     });
-    const output: ObjectData = {source: 'backend', consistency: 'saved', snapshotId,
+    const output: ObjectData = {source: 'backend', consistency: 'saved',
+      ...(unsavedEdits ? {unsavedEdits: true, warning: 'This is the last saved version. This file\'s editor holds edits that Penpot has not confirmed as saved, so recent edits may be missing here.'} : {}), snapshotId,
       file: {id: file.id, name: file.name, revision: file.revn, version: file.vern}, pages};
     if (options.view === 'shapes') {
       // Stable ID order plus snapshotId lets callers detect edits between batches.

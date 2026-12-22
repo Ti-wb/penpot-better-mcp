@@ -74,6 +74,10 @@ async function batch() {
     const raster=await adapter.exportShape(a,{shapeId:shapeId!,format:'png'});
     const png=raster.content.find(c=>c.type==='image');assert(png && png.type==='image');
     imageId=value(await adapter.execute(a,`const r=await penpotUtils.importImage(${JSON.stringify(png.data)},"image/png","batch-fill.png",0,0,10,10);return r.id;`));
+    const official=await adapter['call']('export_shape',{shapeId:shapeId!,format:'png',mode:'shape'});
+    const bytes=(r:typeof raster)=>r.content.find(c=>c.type==='image')?.data;
+    assert(bytes(raster));assert.equal(bytes(raster),bytes(official));
+    check('PNG export is byte-identical to the official exporter');
     const filled=await adapter.exportShape(a,{shapeId:imageId!,format:'png',mode:'fill'});
     assert(!filled.isError);const image=filled.content.find(c=>c.type==='image');assert(image && image.type==='image');
     const original=Buffer.from(png.data,'base64');const actual=Buffer.from(image.data,'base64');

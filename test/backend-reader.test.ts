@@ -127,7 +127,7 @@ function adapter():DesignAdapter{return{hasResources:false,open:async()=>ok,open
 
 test('saved reads launch no browser, share the write/save queue and allow other files through a full browser pool',async()=>{
   const started=gate(),release=gate(),adapters=new Map<string,DesignAdapter>(),seen:string[]=[];
-  const reader={read:async(t:typeof target)=>{seen.push('read:'+t.fileId);return ok;},clear:()=>{}};
+  const reader={read:async(t:typeof target,_options?:unknown,unsaved?:boolean)=>{seen.push((unsaved?'unsaved-read:':'read:')+t.fileId);return ok;},clear:()=>{}};
   const g=new Gateway(file=>{const a=adapter();let resident=false;Object.defineProperty(a,'hasResources',{get:()=>resident});
     a.open=async()=>{resident=true;return ok;};a.close=async()=>{resident=false;};
     a.execute=async()=>{started.resolve();await release.promise;seen.push('write');return ok;};
@@ -141,8 +141,28 @@ test('saved reads launch no browser, share the write/save queue and allow other 
     await g.read(url(3));assert(seen.includes('read:'+id(3)));assert(!seen.includes('write'));
     release.resolve();await Promise.all([write,read]);
     assert.deepEqual(seen.slice(-3),['write','flush:'+id(1),'read:'+id(1)]);
-    const reads=seen.length;adapters.get(id(1))!.flushPending=async()=>{throw new GatewayError('SAVE_UNCONFIRMED','uncertain',true);};
-    await assert.rejects(g.read(url()),code('SAVE_UNCONFIRMED'));assert.equal(seen.length,reads);
+    adapters.get(id(1))!.flushPending=async()=>{throw new GatewayError('SAVE_UNCONFIRMED','uncertain',true);};
+    // Never silently stale: the reader is told that edits may be missing.
+    await g.read(url());assert.equal(seen.at(-1),'unsaved-read:'+id(1));
     await assert.rejects(g.read(url().replace(base,'https://evil.example')),code('SITE_NOT_ALLOWED'));
   }finally{release.resolve();await g.shutdown();}
+});
+
+test('a read waits out a short backend restart, and reports a longer one as safe to retry',async()=>{
+  let calls=0;
+  const f=await fixture(async()=>++calls<2?new Response('bad gateway',{status:502}):response());
+  const slow=new BackendReader({baseUrl:base,storageState:f.storageState,timeoutMs:3000},f.diagnostics,async()=>++calls<3?new Response('bad gateway',{status:502}):response());
+  try {
+    // The 1 s budget leaves no room for a retry.
+    await assert.rejects(f.reader.read(target),code('BACKEND_UNAVAILABLE'));assert.equal(calls,1);
+    assert.equal(data(await slow.read(target)).pages[0].shapeCount,3);assert.equal(calls,3);
+  } finally {await f.close();}
+});
+
+test('a read labels edits that are not confirmed as saved',async()=>{
+  const f=await fixture(async()=>response());
+  try {
+    assert.equal(data(await f.reader.read(target)).unsavedEdits,undefined);
+    const stuck=data(await f.reader.read(target,{},true));assert.equal(stuck.unsavedEdits,true);assert.match(stuck.warning,/last saved version/);
+  } finally {await f.close();}
 });

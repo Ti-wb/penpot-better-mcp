@@ -2,11 +2,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { GatewayError } from './errors.js';
 
-export type Operation = 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'execute_code' | 'flush_document' | 'export_shape' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
-type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs';
-type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected';
+export type Operation = 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'execute_code' | 'flush_document' | 'export_shape' | 'render_boards' | 'close_document' | 'discard_editor' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
+type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs' | 'renderMs';
+type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'editor_recycled' | 'edits_rescued' | 'edits_not_rescued';
 type RecordSink = (record: Record<string, unknown>) => void;
-interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; backendCalls: number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
+interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; renderMs: number; backendCalls: number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
 interface Scope { requestId: string; operation: Operation; workerId?: string; timing: Timing; phase?: Phase; live: { value: boolean }; }
 
 function toolResult(value: unknown): { isError?: unknown; content?: unknown } | undefined {
@@ -25,7 +25,7 @@ function resultError(result: ReturnType<typeof toolResult>): string | undefined 
   if (typeof first === 'string' && first.length < 4096) {
     try {
       const { code } = JSON.parse(first);
-      if (['DOCUMENT_CONTEXT_CHANGED', 'PLUGIN_PERMISSION_DENIED', 'SCRIPT_SYNTAX_ERROR'].includes(code)) return code;
+      if (['DOCUMENT_CONTEXT_CHANGED', 'PLUGIN_PERMISSION_DENIED', 'SCRIPT_SYNTAX_ERROR', 'RENDER_FAILED'].includes(code)) return code;
     } catch { /* Plain upstream errors have no structured code. */ }
   }
   return 'UPSTREAM_TOOL_ERROR';
@@ -41,7 +41,7 @@ export class Diagnostics {
   async run<T>(operation: Operation, queuedAt: number, queuedAhead: number, task: () => Promise<T>, workerId?: string): Promise<T> {
     if (!this.sink) return task();
     const started = performance.now();
-    const scope: Scope = { requestId: randomUUID(), operation, workerId, live: { value: true }, timing: { activationMs: 0, upstreamMs: 0, saveMs: 0, cleanupMs: 0, workerWaitMs: 0, backendMs: 0, backendCalls: 0, cacheRevalidations: 0, upstreamCalls: 0, connectionProbeRetries: 0 } };
+    const scope: Scope = { requestId: randomUUID(), operation, workerId, live: { value: true }, timing: { activationMs: 0, upstreamMs: 0, saveMs: 0, cleanupMs: 0, workerWaitMs: 0, backendMs: 0, renderMs: 0, backendCalls: 0, cacheRevalidations: 0, upstreamCalls: 0, connectionProbeRetries: 0 } };
     return this.context.run(scope, async () => {
       let value: T | undefined, errorCode: string | undefined;
       try { value = await task(); errorCode = resultError(toolResult(value)); return value; }
@@ -74,9 +74,9 @@ export class Diagnostics {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (scope?.live.value) scope.timing[name]++;
   }
-  lifecycle(event: Lifecycle, forced = false) {
+  lifecycle(event: Lifecycle, forced = false, details: { reason?: 'stalled' | 'age' | 'unsettled'; ageMs?: number } = {}) {
     if (!this.sink) return;
     const scope = this.context.getStore();
-    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, nodeRssBytes: process.memoryUsage().rss });
+    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, ...details, nodeRssBytes: process.memoryUsage().rss });
   }
 }
