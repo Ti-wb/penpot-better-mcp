@@ -16,7 +16,7 @@ For saved summaries or shape data, use `read_document({url})` first; it needs no
 
 Handles retain their file and page targets. Each `open_page` creates a new handle; close superseded ones to stay below the 128-handle limit. At the limit, a new handle replaces the least recently used one that has been unused for `PENPOT_IDLE_MS`; using a replaced handle returns `UNKNOWN_DOCUMENT`, so open the document again. Page switching preserves Plugin storage, but eviction, idle reclamation, and recovery clear it. Keep important IDs and progress in the client.
 
-Handles unused for `PENPOT_HANDLE_TTL_MS` (one hour) are released. The gateway also reloads an editor that is older than `PENPOT_EDITOR_MAX_MS` or whose layout work is stalled, after its edits are saved. A reload clears Plugin storage; handles stay valid.
+Handles unused for `PENPOT_HANDLE_TTL_MS` (one hour) are released. The gateway also reloads an editor that is older than `PENPOT_EDITOR_MAX_MS` or whose layout work is stalled (a script had to wait 30 s before it could start), after its edits are saved. A reload clears Plugin storage; handles stay valid.
 
 `QUEUE_TIMEOUT` and `CANCELLED` mean the script never ran, so sending it again is safe. `SAVE_UNCONFIRMED` after `save: "wait"` keeps the editor open: call `flush_document` to confirm a slow save.
 
@@ -38,7 +38,7 @@ To look at several boards, call `render_boards({fileId, pageId, boardIds, scale}
 - `scale` is the pixel ratio, 0.25–4 (default 1). A board larger than 16,384 px per side at that scale returns `BOARD_TOO_LARGE`; the images of one call are limited to 32 MB in total (`RESPONSE_TOO_LARGE`).
 - The first content item is a JSON summary. Each entry in `boards` (in request order) has either `image` (the index of its PNG in `content`), `width` and `height`, or its own `error`. The call is an error (`RENDER_FAILED`) only when no board rendered.
 - `BOARD_NOT_RENDERED` means the ID is not a shape on that page; a wrong ID is retried alone, so it does not fail its neighbours.
-- It renders saved data. Earlier writes through this gateway to the same file are saved first; other editors' unsaved changes are not shown. Use `export_shape` for SVG, image fills or the current selection.
+- It renders saved data. Earlier writes through this gateway to the same file are saved first; other editors' unsaved changes are not shown. Use `export_shape` for SVG, image fills or the current selection. A single-shape PNG `export_shape` also uses this render page and returns the same image as Penpot's exporter; it falls back to the official tool when the page cannot draw the shape.
 
 ## Multiple agents
 

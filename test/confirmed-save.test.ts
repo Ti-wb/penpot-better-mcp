@@ -69,14 +69,25 @@ for (const [name, editor] of [['stalled', {stalled: true}], ['old', {openedAt: D
   });
 }
 
-test('a call that waits out the layout deadline marks the editor as stalled', async t => {
+test('only the wait before a script marks the editor as stalled, not a long script or export', async t => {
   t.mock.timers.enable({apis: ['Date']});
   const {adapter, live} = setup(async () => ({saved: true, unsaved: false}));
-  let took = 5_000;
-  Object.assign(adapter, {client: {callTool: async () => { t.mock.timers.tick(took); return text({result: 1}); }, close: async () => {}}});
-  await adapter.execute(target, 'quick', 'deferred'); assert.equal(live.stalled, false);
-  took = 30_050;
-  await adapter.execute(target, 'stalled', 'deferred'); assert.equal(live.stalled, true);
+  let wait = 0;
+  // Runs the dispatched script like the plugin does: layout wait first.
+  const callTool = async ({name, arguments: args}: {name: string; arguments: {code: string}}) => {
+    t.mock.timers.tick(wait);
+    if (name !== 'execute_code') return text({result: 1});
+    const run = new Function('penpot', 'tick', `return (async()=>{${args.code}})()`);
+    return text({result: await run({currentFile: {id: 'file'}}, (ms: number) => t.mock.timers.tick(ms)), log: 'kept'});
+  };
+  Object.assign(adapter, {client: {callTool, close: async () => {}}});
+  await adapter.execute(target, 'tick(40000);return 1', 'deferred'); assert.equal(live.stalled, false);
+  wait = 40_000;
+  await adapter.exportShape(target, {shapeId: 'page', format: 'svg'} as never); assert.equal(live.stalled, false);
+  wait = 30_050;
+  const result = await adapter.execute(target, 'return {a:1}', 'deferred');
+  assert.equal(live.stalled, true);
+  assert.deepEqual(JSON.parse((result.content[0] as {text: string}).text), {result: {a: 1}, log: 'kept'});
 });
 
 test('reads wait less once saving is known to be stuck', async () => {

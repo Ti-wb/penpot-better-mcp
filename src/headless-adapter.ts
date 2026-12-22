@@ -43,6 +43,11 @@ interface Editor {
 // silently gives up after 30 s. Work that never drains delays EVERY later call
 // by 30 s until the editor is reloaded.
 const layoutStallMs = 29_500;
+/** What the official export_shape uses. */
+const exportScale = 1;
+/** Leaves time for the official tool when Penpot's render page does not answer. */
+const exportRenderMs = 15_000;
+const shapeUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxSaveWaitMs = 30_000;
 const minSaveWaitMs = 5_000;
 // Penpot sends edits only after 3 s without any new one. Component sync and
@@ -141,7 +146,6 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private async upstreamCall(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const client = await this.upstream();
-    const startedAt = Date.now();
     try {
       const result = normalizeUpstreamResult(CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs })));
       if (isUpstreamTaskTimeout(result)) throw new Error('Official plugin task timed out');
@@ -149,7 +153,6 @@ export class HeadlessAdapter implements DesignAdapter {
       // console cache retains returned object graphs even after GC (over 1 GiB
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
-      if (this.editor && Date.now() - startedAt >= layoutStallMs) this.editor.stalled = true;
       const devtools = this.editor?.devtools;
       if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
       return result;
@@ -443,14 +446,22 @@ export class HeadlessAdapter implements DesignAdapter {
   private async checkedCall(target: DocumentTarget, code: string, checkPage = true) {
     const marker = randomUUID();
     const expected = { fileId: target.fileId, pageId: checkPage ? target.pageId ?? null : null };
-    const guard = `if(penpot.currentFile?.id!==${JSON.stringify(target.fileId)}${checkPage && target.pageId ? ` || penpot.currentPage?.id!==${JSON.stringify(target.pageId)}` : ''}) return {gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}};`;
-    const result = await this.call('execute_code', { code: `${guard}\nreturn await (async()=>{\n${code}\n})();` });
+    const guard = `const gatewayWaitMs=Date.now()-${Date.now()};if(penpot.currentFile?.id!==${JSON.stringify(target.fileId)}${checkPage && target.pageId ? ` || penpot.currentPage?.id!==${JSON.stringify(target.pageId)}` : ''}) return {gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}};`;
+    // The plugin first waits for Penpot's layout, then runs this script. Only that
+    // wait tells a stalled editor from a script that simply takes long.
+    const result = await this.call('execute_code', { code: `${guard}\nconst gatewayValue=await (async()=>{\n${code}\n})();
+return gatewayWaitMs>=${layoutStallMs}&&!(gatewayValue instanceof Uint8Array)?{gatewayStall:${JSON.stringify(marker)},value:gatewayValue}:gatewayValue;` });
     // Only decode the failure marker. Large successful reads keep the same
     // upstream shape and avoid an additional JSON parse or RPC.
     const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
     if (text?.type === 'text') {
-      let value;
-      try { value = JSON.parse(text.text).result; } catch { return result; }
+      let parsed, value;
+      try { parsed = JSON.parse(text.text); value = parsed.result; } catch { return result; }
+      if (value?.gatewayStall === marker) {
+        if (this.editor) this.editor.stalled = true;
+        const unwrapped = JSON.stringify({ ...parsed, result: value.value });
+        return { ...result, content: result.content.map(item => item === text ? { ...text, text: unwrapped } : item) };
+      }
       if (value?.gatewayContext === marker) {
         const error = new GatewayError('DOCUMENT_CONTEXT_CHANGED',
           'No user code from this call ran. The editor no longer matches this handle. Use open_page(documentHandle, pageId) to select a page explicitly, or open_document with the intended editor URL for a new handle.', false,
@@ -557,8 +568,29 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
   }
 
   async exportShape(target: DocumentTarget, args: ExportOptions) {
+    const image = await this.renderedExport(target, args);
+    if (image) return image;
     await this.activate(target);
     return this.call('export_shape', { ...args, mode: args.mode || 'shape' });
+  }
+
+  /**
+   * Penpot's exporter screenshots its own render page. Opening that page here
+   * gives the same PNG without the plugin's layout wait and the exporter queue,
+   * which take 10-40 s on large files. Undefined means: use the official tool.
+   */
+  private async renderedExport(target: DocumentTarget, args: ExportOptions): Promise<CallToolResult | undefined> {
+    if (args.format !== 'png' || args.mode === 'fill' || !target.pageId || !shapeUuid.test(args.shapeId)) return;
+    this.assertCertain(target);
+    await this.flushPending();
+    this.assertCertain(target);
+    this.binding(target);
+    await this.launch();
+    const [shape] = await this.diagnostics.span('renderMs', () => renderBoards(this.browser!,
+      { fileId: target.fileId, pageId: target.pageId!, boardIds: [args.shapeId], scale: exportScale },
+      { baseUrl: this.config.baseUrl, storageState: this.config.storageState, budgetMs: exportRenderMs }));
+    if (shape?.png) return { content: [{ type: 'image', data: shape.png.toString('base64'), mimeType: 'image/png' }] };
+    return undefined;
   }
 
   async renderBoards(request: RenderRequest) {
