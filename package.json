@@ -26,6 +26,7 @@
     "package:linux": "bash scripts/package-linux.sh",
     "browser:install": "PLAYWRIGHT_BROWSERS_PATH=.runtime/browsers playwright install chromium",
     "fixture:setup": "tsx test/setup-fixture.ts",
+    "test:research": "tsx test/research.ts",
     "test:reads": "tsx test/browserless.ts"
   },
   "dependencies": {
