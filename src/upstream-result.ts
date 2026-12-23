@@ -27,12 +27,12 @@ export function persistenceError(result: CallToolResult): GatewayError | undefin
   const message = failure?.type === 'text' ? failure.text.replace(/^Tool execution failed: (?:PluginTaskError|Error): Error handling task: /, '') : '';
   if (notice?.type === 'text' || /^Changes were rolled back\b/.test(message)) {
     return new GatewayError('CHANGES_ROLLED_BACK',
-      'Penpot reverted changes. This call may have run on reverted data. Open a fresh handle and read back affected shapes before continuing.', true,
+      'Penpot reverted changes. This call may have run on reverted data. Use read_document to check affected shapes and review any pending recovery.', true,
       notice?.type === 'text' ? { notice: notice.text.trim() } : undefined);
   }
   if (/^(Changes could not be saved\b|Timed out waiting for changes to be saved\b)/.test(message)) {
     return new GatewayError('SAVE_UNCONFIRMED',
-      'The plugin could not confirm saving. Open a fresh handle and inspect saved data before editing. Do not replay the script.', true);
+      'The plugin could not confirm saving. Use read_document and review any pending recovery. Do not replay the script.', true);
   }
 }
 

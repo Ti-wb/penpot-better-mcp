@@ -110,7 +110,7 @@ export class HeadlessAdapter implements DesignAdapter {
     this.observeLoss();
     const binding = this.binding(target);
     if (binding.epoch !== binding.file.epoch) throw new GatewayError('SAVE_UNCONFIRMED',
-      'An earlier execution or save became uncertain. Call open_document again for a new handle and inspect saved data before editing. This handle cannot confirm those writes.', true);
+      'An earlier execution or save became uncertain. Use read_document and review any pending recovery. This handle cannot confirm those writes.', true);
   }
 
   private async upstream() {
@@ -152,7 +152,7 @@ export class HeadlessAdapter implements DesignAdapter {
     catch {
       // A timeout is not proof that an edit failed. Never retry dispatched code.
       await this.close(true);
-      throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. Reopen and inspect the document before repeating an edit.', true);
+      throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. Use read_document to review the saved file. Do not replay the script.', true);
     }
     const failure = persistenceError(result);
     if (failure) {
@@ -380,7 +380,7 @@ export class HeadlessAdapter implements DesignAdapter {
     this.observeLoss();
     const editor = this.editor;
     if (!editor) return;
-    if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Open a new handle and inspect saved data.', true);
+    if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Use read_document and review any pending recovery.', true);
     if (editor.lost || !editor.ready) return;
     if (!editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
     if (editor.nativeSave) {
@@ -460,7 +460,7 @@ return gatewayValue;` });
       if (value?.gatewayContext === marker) {
         if (value.afterExecution) {
           await this.close(true);
-          throw new GatewayError('EXECUTION_UNKNOWN', 'The script left its workspace. Reopen and inspect the affected files before editing. Use open_document to change files.', true);
+          throw new GatewayError('EXECUTION_UNKNOWN', 'The script left its workspace. Use read_document to check affected files and review any pending recovery. Use open_document to change files.', true);
         }
         const error = new GatewayError('DOCUMENT_CONTEXT_CHANGED',
           'No user code from this call ran. The editor no longer matches this handle. Use open_page(documentHandle, pageId) to select a page explicitly, or open_document with the intended editor URL for a new handle.', false,
@@ -520,7 +520,20 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const editor = this.editor!;
     const previous = { pending:editor.pending, needsSaveCheck:editor.needsSaveCheck };
     editor.needsSaveCheck = true; editor.pending = true;
-    const result = await this.checkedCall(target, code);
+    let result: CallToolResult;
+    try { result = await this.checkedCall(target, code); }
+    catch (error) {
+      // The native wait can reject now and attach affected IDs only to the
+      // next response. Ask once on the original tab without replaying code.
+      if (error instanceof GatewayError && error.code === 'CHANGES_ROLLED_BACK' && !error.details &&
+          editor.nativeSave && editor === this.editor && !editor.lost) {
+        try { await this.checkedCall(target, 'return true;'); }
+        catch (notice) {
+          if (notice instanceof GatewayError && notice.code === error.code && notice.details) throw notice;
+        }
+      }
+      throw error;
+    }
     if (result.isError) {
       const content = result.content[0];
       let rejection;

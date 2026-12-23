@@ -129,18 +129,31 @@ export class Gateway implements GatewayApi {
     if (!this.journal) throw new GatewayError('RECOVERY_UNAVAILABLE','No recovery journal is configured.');
     return this.journal.pending();
   }
-  async acknowledge(url:string,id:string,snapshotId:string) {
+  async acknowledge(url:string,id:string,snapshotId:string,discard = false) {
     const target=parseDocument(url,this.baseUrl);
     if (!this.reader || !this.journal) throw new GatewayError('READ_UNAVAILABLE','Saved reads are required.');
     return this.exclusive(async()=>{
       const marker=await this.journal!.lookup(target.fileId);
       if (!marker || marker.id!==id) throw new GatewayError('RECOVERY_CHANGED','Check the latest recovery record.');
-      await this.releaseEntries([...this.workers.values()].filter(e=>e.fileId===target.fileId));
-      this.reader!.invalidate?.(target.fileId);
-      const result=await this.reader!.read(target,{snapshotId});
-      const first=result.content[0];
-      if (result.isError || first?.type!=='text' || JSON.parse(first.text).snapshotId!==snapshotId)
-        throw new GatewayError('SNAPSHOT_CHANGED','Read the file again before resuming.');
+      const verify = async () => {
+        this.reader!.invalidate?.(target.fileId);
+        const result=await this.reader!.read(target,{snapshotId});
+        const first=result.content[0];
+        if (result.isError || first?.type!=='text' || JSON.parse(first.text).snapshotId!==snapshotId)
+          throw new GatewayError('SNAPSHOT_CHANGED','Read the file again before resuming.');
+      };
+      const editors = () => [...this.workers.values()].filter(e=>e.fileId===target.fileId);
+      try { await this.releaseEntries(editors()); }
+      catch (error) {
+        if (!(error instanceof GatewayError) || error.code !== 'SAVE_UNCONFIRMED') throw error;
+        if (!discard) throw new GatewayError('UNSAVED_EDITOR',
+          'The editor cannot confirm saving. Keep the file paused or explicitly discard unconfirmed in-memory edits after review.',true);
+        // A local operator approved discarding only the remaining editors of
+        // this file. Check for a late save both before and after closing them.
+        await verify();
+        await this.releaseEntries(editors(),true);
+      }
+      await verify();
       await this.journal!.acknowledge(target.fileId,id);
     });
   }
@@ -224,11 +237,11 @@ export class Gateway implements GatewayApi {
     this.maintenance=operation;
     try { return await operation; } finally { this.maintenance=undefined; }
   }
-  private async releaseEntries(entries:Entry[]) {
+  private async releaseEntries(entries:Entry[], discard = false) {
     const results=await Promise.allSettled(entries.map(async entry=>{
       await entry.disposing;
       if (this.workers.get(entry.key)!==entry) return;
-      await entry.worker.shutdown();
+      await entry.worker.shutdown(discard);
       for (const [handle,owner] of this.handles) if (owner===entry) this.handles.delete(handle);
       this.workers.delete(entry.key);
     }));

@@ -23,5 +23,6 @@ export interface DesignAdapter {
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>): Promise<CallToolResult>;
   /** Release bookkeeping after a handle is discarded; does not flush or close. */
   release(target: DocumentTarget): void;
-  close(): Promise<void>;
+  /** Discard is reserved for explicit local recovery of a reviewed, blocked file. */
+  close(discard?: boolean): Promise<void>;
 }

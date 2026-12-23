@@ -62,7 +62,20 @@ async function main() {
     console.log(message('Editing stays paused.', '編輯維持暫停。'));
     return;
   }
-  await control({ action: 'acknowledge', url, id: recovery.id, snapshotId });
+  const resume = { action: 'acknowledge' as const, url, id: recovery.id, snapshotId };
+  try {
+    await control(resume);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'UNSAVED_EDITOR')) throw error;
+    const answer = await ask(
+      message(
+        'The editor still cannot save. Press Enter to stay paused. Type DISCARD only to close this file and lose unsaved edits in its managed editors: ',
+        '此檔案仍無法確認儲存。按 Enter 維持暫停。若確定要放棄此檔案在受管分頁中尚未儲存的修改，請輸入 DISCARD  '
+      )
+    );
+    if (answer !== 'DISCARD') return console.log(message('Editing stays paused.', '編輯維持暫停。'));
+    await control({ ...resume, discard: true });
+  }
   console.log(message('Editing resumed. Open the file again before editing.', '已恢復編輯，請重新開啟檔案。'));
 }
 main().catch(error => {

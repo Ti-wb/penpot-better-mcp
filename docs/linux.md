@@ -38,6 +38,8 @@ Prepare a Linux machine with Docker Engine and its Compose plugin, Bash, flock a
 
 ## Maintenance
 
+If the original editor still cannot confirm saving after RESUME, press Enter to keep the editor and the pause. Try again after restoring connectivity. **DISCARD can lose unsaved changes** in the managed editors of that file. Use this separate confirmation only if you have reviewed the saved copy and accept losing the remaining edits. A change to the saved copy during recovery requires another review.
+
 - Keep one site and account per installation. The initial client is named default. After switching accounts, specify the new name for `connect`, `codex`, `export` and permission commands. Use distinct credentials for each agent. They share one scheduler, with sequential operations across all pages of a file. Idle browsers close after ten minutes. On a small host consider setting `PENPOT_MAX_WORKERS=1` in `.env`, then run `./setup stop` and `./setup start`.
 - Protect `.env` and all of `.state`. Include `.state/recovery` in backups. Avoid replacing session files manually or deleting recovery records. Restarting does not clear paused writes. Removing a client does not revoke the upstream Penpot key.
 - For a manual deployment check the site version and keep any required older `PENPOT_MCP_IMAGE`. After pending work finishes, run `./setup adopt`. Type KEEP to retain existing editing access. Setup backs up configuration and reuses the credential. Ordinary reruns preserve settings. Updating this gateway does not upgrade Penpot or the database.

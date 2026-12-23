@@ -21,6 +21,7 @@ const command = z.discriminatedUnion('action', [
     url,
     id: z.string().uuid(),
     snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
+    discard: z.literal(true).optional(),
   }),
 ]);
 type Command = z.infer<typeof command>;
@@ -78,7 +79,7 @@ async function run(gateway: Gateway, input: Command) {
       return { file, pages, snapshotId, recovery };
     }
     case 'acknowledge':
-      await gateway.acknowledge(input.url, input.id, input.snapshotId);
+      await gateway.acknowledge(input.url, input.id, input.snapshotId, input.discard);
       return { resumed: true };
   }
 }
@@ -122,7 +123,7 @@ export function control(input: Command, socketPath = process.env.GATEWAY_CONTROL
         try {
           const result = JSON.parse(data);
           if (res.statusCode === 200) resolve(result);
-          else reject(new Error(result.message));
+          else reject(Object.assign(new Error(result.message), { code: result.code }));
         } catch (error) {
           reject(error);
         }

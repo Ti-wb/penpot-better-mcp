@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
+import { BackendReader } from '../src/backend-reader.js';
+import { Gateway } from '../src/gateway.js';
 import { DocumentWorker } from '../src/document-worker.js';
 import { GatewayError } from '../src/errors.js';
 import { parseDocument } from '../src/document.js';
@@ -69,6 +71,51 @@ async function pairedSessions() {
     assert.equal(tasks,0);
     check('official sole-session dispatch and export, ambiguity rejection, fresh token on recovery with stale socket still open');
   } finally { other?.terminate();await adapter.close(); }
+}
+
+// Real Plugin, native wait, official dispatcher and notices. Only the
+// update-file response is synthetic. No edit is sent to the fixture backend.
+async function rejectedCommit() {
+  const url = targets.files[0].url;
+  let adapter: HeadlessAdapter | undefined;
+  const gateway = new Gateway(() => adapter = new HeadlessAdapter({...config,routing:'paired'}),
+    targets.base,600000,undefined,1,new BackendReader(config));
+  let attempts = 0;
+  try {
+    const handle = (await gateway.open(url)).documentHandle!;
+    const first = data(await gateway.read(url));
+    const page = adapter!['page']!;
+    await page.context().route(/\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/,async route => {
+      attempts++;
+      const request = JSON.parse(route.request().postData()!);
+      const ids = request['~:changes-with-metadata'].map((p:Record<string,string>) => p['~:commit-id']);
+      await route.fulfill({status:200,contentType:'application/transit+json',body:JSON.stringify({
+        '~:revn':first.file.revision, '~:lagged':[], '~:rejected':{
+          '~:commit-ids':ids, '~:failed-commit-id':ids[0],
+          '~:error':{'~:type':'~:validation','~:code':'~:invalid-file','~:hint':'Isolated test'},
+        }
+      })});
+    });
+    await assert.rejects(gateway.execute(handle, 'const shape=penpot.createRectangle(); return shape.id;'), error => {
+      assert(error instanceof GatewayError);
+      assert.equal(error.code, 'CHANGES_ROLLED_BACK');
+      assert.match(String(error.details?.notice), /Shapes: [0-9a-f-]{36}/);
+      return true;
+    });
+    await assert.rejects(gateway.execute(handle, 'return true;'), {code:'RECOVERY_REQUIRED'});
+    const review = data(await gateway.read(url));
+    assert.equal(review.recovery.reason,'CHANGES_ROLLED_BACK');
+    assert.equal(review.snapshotId,first.snapshotId);
+    await gateway.acknowledge(url,review.recovery.id,review.snapshotId);
+    assert.equal(attempts,1);
+    await assert.rejects(gateway.inspect(handle), {code:'UNKNOWN_DOCUMENT'});
+    assert.equal(data(await gateway.read(url)).recovery,undefined);
+    check('native rollback returns the next detailed notice, prevents replay and resumes after review');
+  } finally {
+    // Nothing in this isolated, rejected tab should reach the backend even on test failure.
+    await adapter?.close(true);
+    await gateway.shutdown();
+  }
 }
 
 async function batch() {
@@ -236,5 +283,5 @@ async function pages() {
 }
 
 let status = 'failed';
-try { await sessions(); await pairedSessions(); await batch(); await pages(); status = 'passed'; }
+try { await sessions(); await pairedSessions(); await rejectedCommit(); await batch(); await pages(); status = 'passed'; }
 finally { await writeReport('editor.json', { at: new Date().toISOString(), site: targets.base, status, checks }); }

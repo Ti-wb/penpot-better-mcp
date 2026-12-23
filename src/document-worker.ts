@@ -182,12 +182,18 @@ export class DocumentWorker {
       return { closed: true, browserReleased, remainingHandles: this.documents.size };
     });
   }
-  async shutdown() {
+  async shutdown(discard = false) {
     this.stopping = true;
     clearTimeout(this.idle); await this.last; clearTimeout(this.idle);
     try {
+      const close = async () => {
+        if (!discard) return this.closeAdapter();
+        await this.adapter.close(true);
+        this.queue.saved(this);
+        this.scheduler?.closed();
+      };
       await this.diagnostics.run('shutdown', performance.now(), 0,
-        () => this.scheduler ? this.scheduler.close(() => this.closeAdapter()) : this.closeAdapter(), this.scheduler?.id);
+        () => this.scheduler ? this.scheduler.close(close) : close(), this.scheduler?.id);
     } catch (error) { this.stopping = false; this.scheduleIdle(); throw error; }
     for (const target of this.documents.values()) this.adapter.release(target);
     this.documents.clear();

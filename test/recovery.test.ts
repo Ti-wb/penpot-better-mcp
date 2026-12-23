@@ -105,3 +105,59 @@ test('rolled back writes block other handles and restart, allow reads, require l
   assert.equal(count, 2);
   assert.equal(await new RecoveryJournal(site, dir).lookup(file), undefined);
 });
+
+test('persistent save failure needs separate local discard and a matching review, limited to the affected file', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pbm-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let snapshot = 'a'.repeat(64);
+  const discarded: string[] = [];
+  const fail = () => new GatewayError('SAVE_UNCONFIRMED', 'Cannot save', true);
+  const gateway = new Gateway(
+    id => ({
+      hasResources: true,
+      open: async () => ok,
+      openPage: async () => ok,
+      flush: async () => ok,
+      flushPending: async () => {},
+      execute: async () => {
+        throw fail();
+      },
+      exportShape: async () => ok,
+      documentation: async () => ok,
+      release() {},
+      close: async discard => {
+        if (discard) discarded.push(id!);
+        else if (id === file) throw fail();
+      },
+    }),
+    site,
+    60000,
+    undefined,
+    2,
+    { clear() {}, read: async () => ({ content: [{ type: 'text', text: JSON.stringify({ snapshotId: snapshot }) }] }) },
+    new RecoveryJournal(site, dir)
+  );
+  const socket = join(dir, 'operator.sock');
+  const server = await startControl(gateway, socket);
+  t.after(async () => {
+    server.close();
+    await once(server, 'close');
+    await gateway.shutdown();
+  });
+  const handle = (await gateway.open(url)).documentHandle!;
+  const other = (await gateway.open(url.replace(file, randomUUID()))).documentHandle!;
+  await assert.rejects(gateway.execute(handle, 'edit'), { code: 'SAVE_UNCONFIRMED' });
+  const { recovery, snapshotId } = await control({ action: 'review', url }, socket);
+  const resume = { action: 'acknowledge' as const, url, id: recovery.id, snapshotId };
+  await assert.rejects(control(resume, socket), { code: 'UNSAVED_EDITOR' });
+  snapshot = 'b'.repeat(64);
+  await assert.rejects(control({ ...resume, discard: true }, socket), { code: 'SNAPSHOT_CHANGED' });
+  assert.deepEqual(discarded, []);
+  await assert.rejects(gateway.open(url), { code: 'RECOVERY_REQUIRED' });
+  const reviewed = await control({ action: 'review', url }, socket);
+  await control({ ...resume, discard: true, snapshotId: reviewed.snapshotId }, socket);
+  assert.deepEqual(discarded, [file]);
+  await assert.rejects(gateway.inspect(handle), { code: 'UNKNOWN_DOCUMENT' });
+  assert.equal((await gateway.pendingReviews()).count, 0);
+  assert.deepEqual(await gateway.inspect(other), ok);
+});
