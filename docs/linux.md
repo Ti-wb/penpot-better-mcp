@@ -32,7 +32,7 @@ Prepare a Linux machine with Docker Engine and its Compose plugin, Bash, flock a
 | Remove a setup-created Codex registration | `./setup remove-codex review`. Edited registrations are preserved. A private backup of existing settings stays in the Codex configuration directory |
 | Renew expired credentials | `./setup login` for the same account. Existing client tokens remain valid. Reopen documents after restart |
 | Switch accounts on the same site | `./setup switch-account newname`. Choose a new alphanumeric name, optionally with underscores or hyphens. Resolve outstanding recovery records first. Approval revokes old clients, keeps a private backup and creates one new read-only client |
-| Recover after an unknown save or rollback | Inspect the saved file. Run `./setup recover`, paste the affected file URL and type RESUME after review. Changes during review require another check. The original script is never replayed |
+| Recover after an unknown save or rollback | `./setup status` shows how many files need review. Run `./setup recover` and paste a workspace link or press Enter to search accessible file lists. Check the saved design before typing RESUME. A newer revision requires another review. The original script is never replayed |
 | Stop or start | `./setup stop` and `./setup start`. Shutdown waits for work and saves |
 | Upgrade or roll back | Extract the new bundle in place. Run `./setup upgrade`. A failed startup or authenticated check triggers an attempt to restore the previous gateway image and Compose settings. Use `./setup rollback` for a manual rollback. Keep the previous Docker image and release archive |
 

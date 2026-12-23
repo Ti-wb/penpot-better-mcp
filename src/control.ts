@@ -13,6 +13,8 @@ const url = z.string().max(4096);
 const command = z.discriminatedUnion('action', [
   z.object({ action: z.literal('refresh') }),
   z.object({ action: z.literal('drain') }),
+  z.object({ action: z.literal('pending') }),
+  z.object({ action: z.literal('locate') }),
   z.object({ action: z.literal('review'), url }),
   z.object({
     action: z.literal('acknowledge'),
@@ -23,8 +25,41 @@ const command = z.discriminatedUnion('action', [
 ]);
 type Command = z.infer<typeof command>;
 
+// A lost client might not have retained the URL. Only a local operator can
+// request this walk of the dashboard. No names or IDs are persisted.
+async function locate(gateway: Gateway) {
+  const pending = await gateway.pendingReviews();
+  const matches = new Map<string, { path: string[]; url: string }>();
+  const result = () => ({ count: pending.count, files: [...matches.values()] });
+  if (!pending.count) return result();
+  async function* items(teamId?: string, projectId?: string) {
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const part = (await gateway.list!({ teamId, projectId, offset, limit: 200 })).content[0];
+      if (part.type !== 'text') throw new Error('Cannot list files.');
+      const page = JSON.parse(part.text);
+      for (const item of page.items) yield item;
+      offset = page.nextOffset;
+    }
+  }
+  for await (const team of items()) {
+    for await (const project of items(team.id)) {
+      for await (const file of items(team.id, project.id)) {
+        if (!pending.has(file.id)) continue;
+        matches.set(file.id, { path: [team.name, project.name, file.name], url: file.url });
+        if (matches.size === pending.count) return result();
+      }
+    }
+  }
+  return result();
+}
+
 async function run(gateway: Gateway, input: Command) {
   switch (input.action) {
+    case 'pending':
+      return { count: (await gateway.pendingReviews()).count };
+    case 'locate':
+      return locate(gateway);
     case 'refresh': {
       const policy = await loadPolicy(process.env.GATEWAY_ACCESS_FILE!, loadConfig().baseUrl);
       await gateway.releaseDisabled(

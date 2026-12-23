@@ -125,6 +125,10 @@ export class Gateway implements GatewayApi {
         return {...result,_meta:{...result._meta,recovery}};
       }));
   }
+  async pendingReviews() {
+    if (!this.journal) throw new GatewayError('RECOVERY_UNAVAILABLE','No recovery journal is configured.');
+    return this.journal.pending();
+  }
   async acknowledge(url:string,id:string,snapshotId:string) {
     const target=parseDocument(url,this.baseUrl);
     if (!this.reader || !this.journal) throw new GatewayError('READ_UNAVAILABLE','Saved reads are required.');

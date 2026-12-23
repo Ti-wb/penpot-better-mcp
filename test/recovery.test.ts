@@ -21,6 +21,11 @@ test('durable intent survives a crash, contains no design data and can only be c
   const journal = new RecoveryJournal(site, dir),
     owner = {};
   await journal.begin(file, owner);
+  assert.equal((await journal.pending()).count, 0, 'In-flight edits do not need intervention');
+  const restarted = await new RecoveryJournal(site, dir).pending();
+  assert.equal(restarted.count, 1);
+  assert(restarted.has(file));
+  assert(!restarted.has(randomUUID()));
   await journal.confirmed(file, {});
   const [path] = await readdir(dir);
   assert.match(path, /^[a-f0-9]{64}\.json$/);

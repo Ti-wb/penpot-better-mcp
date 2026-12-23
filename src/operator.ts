@@ -12,7 +12,30 @@ async function main() {
     console.log('Gateway drained. All active editors closed.');
     return;
   }
-  const url = await ask(message('Paste the affected workspace URL: ', '貼上受影響的編輯器連結  '));
+  let url = await ask(
+    message(
+      'Paste the affected workspace URL or press Enter to search accessible file lists: ',
+      '貼上受影響的編輯器連結，或按 Enter 從可讀取的檔案清單搜尋  '
+    )
+  );
+  if (!url) {
+    const { count, files } = await control({ action: 'locate' });
+    if (!count) return console.log(message('No files need review.', '目前沒有需要核對的檔案。'));
+    if (count > files.length)
+      console.log(
+        message(
+          'Some files are missing from this dashboard. Check access and try their original workspace links.',
+          '部分檔案未出現在清單。請確認帳號權限，再試原始編輯器連結。'
+        )
+      );
+    if (!files.length) return;
+    for (const [i, file] of files.entries()) console.log(i + 1 + '. ' + JSON.stringify(file.path) + '  ' + file.url);
+    const choice = await ask(
+      message('Choose a number to review (Enter to exit): ', '輸入要核對的編號，按 Enter 離開  ')
+    );
+    if (!/^\d+$/.test(choice) || !files[Number(choice) - 1]) return;
+    url = files[Number(choice) - 1].url;
+  }
   const { file, pages, snapshotId, recovery } = await control({ action: 'review', url });
   if (!recovery) {
     console.log('No pending recovery for this file.');

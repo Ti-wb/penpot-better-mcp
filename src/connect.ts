@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadPolicy } from './access.js';
 import { loadConfig } from './config.js';
+import { control } from './control.js';
 
 async function main() {
   const [command, name = 'default'] = process.argv.slice(2);
@@ -140,6 +141,16 @@ async function main() {
         console.log('MCP • ' + data.connection + ' • ' + name + ' • ' + data.access);
         console.log('Login • ' + data.login + '   Saved reads • ' + data.read + '   Official MCP • ' + data.upstream);
         console.log('Browsers • ' + data.browsers + '   Active or queued • ' + data.pending);
+        if (process.env.GATEWAY_CONTROL_SOCKET) {
+          const { count } = await control({ action: 'pending' });
+          if (count)
+            console.log(
+              message(
+                'Files awaiting review • ' + count + '   Run ./setup recover',
+                '有 ' + count + ' 份檔案暫停編輯，請執行 ./setup recover 核對版本。'
+              )
+            );
+        }
         const activity = data.clientActivity;
         console.log(
           message('AI client • ', 'AI 工具 • ') +

@@ -24,13 +24,15 @@ export class RecoveryJournal {
     private readonly directory?: string
   ) {}
 
-  private path(file: string) {
-    return join(
-      this.directory!,
+  private filename(file: string) {
+    return (
       createHash('sha256')
         .update(this.site + '\0' + file)
         .digest('hex') + '.json'
     );
+  }
+  private path(file: string) {
+    return join(this.directory!, this.filename(file));
   }
 
   async lookup(file: string): Promise<Recovery | undefined> {
@@ -61,15 +63,22 @@ export class RecoveryJournal {
       );
   }
 
-  async assertManagementReady() {
-    // Called under the global barrier after every editor has been flushed.
+  async pending() {
     const records = this.directory
       ? await readdir(this.directory).catch(error => {
           if (error.code === 'ENOENT') return [];
           throw new GatewayError('RECOVERY_UNAVAILABLE', 'Cannot verify recovery storage.');
         })
       : [];
-    if (this.blocked.size || records.some(name => /^[0-9a-f]{64}\.json$/.test(name)))
+    const files = new Set(records.filter(name => /^[0-9a-f]{64}\.json$/.test(name)));
+    for (const file of this.active.keys()) files.delete(this.filename(file));
+    for (const file of this.blocked.keys()) files.add(this.filename(file));
+    return { count: files.size, has: (file: string) => files.has(this.filename(file)) };
+  }
+
+  async assertManagementReady() {
+    // Called under the global barrier after every editor has been flushed.
+    if (this.active.size || (await this.pending()).count)
       throw new GatewayError(
         'RECOVERY_REQUIRED',
         'Management is paused while a file needs review. Resolve pending files with ./setup recover.'

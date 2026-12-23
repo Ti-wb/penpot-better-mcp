@@ -38,10 +38,19 @@ test('named credentials enforce read-only at dispatch, hot revoke and fail close
   const unexpected = async (): Promise<never> => assert.fail('Read-only access must not start the editor.');
   const gateway = new Gateway(
     () => ({
-      checkUpstream: async () => { throw Error('unreachable'); },
+      checkUpstream: async () => {
+        throw Error('unreachable');
+      },
       hasResources: false,
-      open: unexpected, openPage: unexpected, execute: unexpected, flush: unexpected, flushPending: unexpected,
-      exportShape: unexpected, documentation: unexpected, release: unexpected, close: unexpected,
+      open: unexpected,
+      openPage: unexpected,
+      execute: unexpected,
+      flush: unexpected,
+      flushPending: unexpected,
+      exportShape: unexpected,
+      documentation: unexpected,
+      release: unexpected,
+      close: unexpected,
     }),
     site,
     60000,

@@ -90,7 +90,10 @@ try {
   await new RecoveryJournal(fixture.base, local('.state/recovery')).begin(fixture.files[0].id, {});
   assert.match(setup(), /Saved reads • ok.*Official MCP • unavailable/);
   const inside = (...args: string[]) =>
-    execFileSync('docker', ['compose', '-p', project, 'exec', '-T', 'gateway', ...args], { cwd: dir, encoding: 'utf8' });
+    execFileSync('docker', ['compose', '-p', project, 'exec', '-T', 'gateway', ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
   // A competing process must not be able to open another scheduler for this state.
   assert.throws(() => inside('flock', '-n', '-E', '78', '/app/recovery/gateway.lock', 'true'), { status: 78 });
   const snapshot = () =>
@@ -102,6 +105,7 @@ try {
     'Setup changed login, clients or environment'
   );
   assert.match(setup('status'), /waiting for connection/);
+  assert.match(setup('status'), /Files awaiting review • 1/);
   setup('add', 'review');
   setup('export', 'review');
   assert.equal(statSync(local('.state/connections/review.json')).mode & 0o777, 0o600);
@@ -117,13 +121,23 @@ try {
   assert(result.content[0].type === 'text' && JSON.parse(result.content[0].text).file.name === fixture.files[0].name);
   assert.equal(result._meta?.recovery && (result._meta.recovery as any).reason, 'EXECUTION_UNKNOWN');
   // Operator access is local to the server. Exercise the private socket only on the isolated fixture.
-  inside('node', '--input-type=module', '-e', `
+  inside(
+    'node',
+    '--input-type=module',
+    '-e',
+    `
     import {control} from './dist/control.js';
     const url = process.argv[1];
+    const {files,count} = await control({action:'locate'});
+    if (count !== 1 || files.length !== 1 || files[0].path[2] !== process.argv[2]) throw Error('Could not identify paused file');
     const {recovery,snapshotId} = await control({action:'review',url});
     await control({action:'acknowledge',url,id:recovery.id,snapshotId});
     if ((await control({action:'review',url})).recovery) throw Error('Recovery marker did not clear');
-  `, fixture.files[0].url);
+  `,
+    fixture.files[0].url,
+    fixture.files[0].name
+  );
+  assert.doesNotMatch(setup('status'), /Files awaiting review/);
   console.log('PASS exclusive gateway lock and local operator review of a persisted recovery record');
   const denied = await client.callTool({
     name: 'execute_code',
