@@ -9,24 +9,20 @@ import type { Browser, Page } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { loadConfig } from '../src/config.js';
+import { loadFixture } from './support.js';
 
 // Two explicit, dedicated fixtures; never search or mutate ordinary designs.
 assert(process.env.E2E_TARGETS_FILE, 'Set E2E_TARGETS_FILE to two dedicated acceptance files.');
-const targets = JSON.parse(await readFile(process.env.E2E_TARGETS_FILE, 'utf8'));
-assert.equal(targets.files.length, 2);
-assert(targets.files.every((f: {name: string}) => f.name.startsWith('Headless acceptance ')));
+const { targets, config } = await loadFixture();
 const count = Number(process.env.LOAD_SHAPES || 3000);
 assert(Number.isInteger(count) && count >= 100 && count <= 10000);
 const phase = process.env.LOAD_PHASE || 'optimized';
 const samples = Number(process.env.LOAD_SAMPLES || (phase === 'baseline' ? 12 : 60));
 const prefix = '__better_mcp_load_v1__:';
-const config = loadConfig({...process.env, PENPOT_BASE_URL: targets.base});
 const source = process.env.LOAD_BASELINE_DIR ? pathToFileURL(resolve(process.env.LOAD_BASELINE_DIR)+'/') : new URL('../src/',import.meta.url);
 const {HeadlessAdapter}=await import(new URL('headless-adapter.js',source).href);
 const {Gateway}=await import(new URL('gateway.js',source).href);
 const {createHttpApp}=await import(new URL('http.js',source).href);
-process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve('.runtime/browsers');
 const { chromium } = await import('playwright');
 let adapter = new HeadlessAdapter(config);
 const gateway = new Gateway(process.env.LOAD_BASELINE_DIR ? adapter : (fileId?: string) => {

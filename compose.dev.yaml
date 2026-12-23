@@ -6,7 +6,7 @@ services:
       - "127.0.0.1:14401:4401"
       - "127.0.0.1:14402:4402"
     environment:
-      PENPOT_MCP_ALLOWED_HOSTS: "127.0.0.1,localhost,[::1]"
+      PENPOT_MCP_ALLOWED_HOSTS: "127.0.0.1,localhost,[::1]${PENPOT_MCP_DEV_SITE_HOST:+,}${PENPOT_MCP_DEV_SITE_HOST:-}"
       PENPOT_MCP_SERVER_HOST: 0.0.0.0
       PENPOT_MCP_REPL_ENABLE: "false"
       PENPOT_MCP_LOG_LEVEL: error

@@ -10,9 +10,9 @@
 |---|---|
 | `npm run check && npm test` | 型別與單元／HTTP 回歸；日常修改，不需 Penpot |
 | `npm run test:acceptance` | 建置、stdio／HTTP、PNG、持久化與四 client 同檔／跨檔；路由修改或發佈前 |
-| `npm run test:editor` | 批次儲存、SVG／PNG fill、頁面與 Plugin 錯誤；adapter 修改或 Penpot 升級，限隔離 fixture |
+| `npm run test:editor` | 多 session 路由、延遲儲存回應、跨檔導航、SVG／PNG fill、頁面與 Plugin 錯誤；adapter 修改或 Penpot 升級，限隔離 fixture |
 | `npm run test:faults` | 啟動／導航／認證、SDK／sidecar timeout、browser／page 遺失、容量與關機；生命週期修改，限隔離 fixture |
-| `npm run test:reads` | 無瀏覽器 HTTP、ETag 驗證、已儲存資料一致性、3,000 圖形對照與記憶體；後端讀取變更 |
+| `npm run test:reads` | Dashboard 清單、無瀏覽器 HTTP、ETag 驗證、已儲存資料一致性、3,000 圖形對照與記憶體；後端讀取變更 |
 | `npm run test:load` | 每檔 3,000 圖形、直連／Proxy 比較、併發讀取、過載與連續掃描；效能修改 |
 | `npm run test:reclamation` | 單檔 3,000 圖形的連續讀寫、切頁、明確／閒置回收與程序資源；資源生命週期修改 |
 | `npm run test:diagnostics` | ABBA 紀錄開關對照，暖讀與 1 MiB 回覆；紀錄功能修改 |
@@ -32,6 +32,7 @@ npm run check && npm test
 npm run test:editor
 npm run test:faults
 npm run test:acceptance
+npm run test:reads
 ```
 
 預設使用 `.state/fixture-220-targets.json` 與 `.state/fixture-220-session.json`。Editor／fault 測試要求站點為 `http://127.0.0.1:19001`。開發 sidecar 使用 14401／14402 ports，`faults` sidecar 使用 14411／14412；兩者均與正式 Gateway 的私有 sidecar 分開。
@@ -51,7 +52,7 @@ node --env-file=.env --import tsx test/multi-client.ts
 
 HTTP token 從 `.state/gateway-token` 讀取，不寫入紀錄。Manifest 格式：`{ "base": "site origin", "files": [{ "id": "file UUID A", "name": "Headless acceptance A", "url": "workspace URL A" }, { "id": "file UUID B", "name": "Headless acceptance B", "url": "workspace URL B" }] }`。專用測試檔必須事先存在，腳本不會搜尋使用者設計。
 
-負載測試需明確設定 `E2E_TARGETS_FILE`；既有站點需在 `.env` 設定對應的 `PENPOT_STORAGE_STATE`。預設清理 fixture，`LOAD_KEEP_FIXTURE=1` 才保留負載圖形。參數與重現方式見[效能指南](performance.zh-TW.md)。
+隔離站使用 `E2E_TARGETS_FILE=.state/fixture-220-targets.json npm run test:load`。用既有站點做負載對照時，在 `.env` 設定對應的 `PENPOT_STORAGE_STATE` 和 `PENPOT_MCP_DEV_SITE_HOST`（限信任的站點主機名稱，不含協定、port 或路徑），再以 `docker compose -f compose.dev.yaml up -d` 啟動開發 sidecar，允許瀏覽器直連。預設清理 fixture，`LOAD_KEEP_FIXTURE=1` 才保留負載圖形。參數與重現方式見[效能指南](performance.zh-TW.md)。
 
 ## 覆蓋範圍
 
