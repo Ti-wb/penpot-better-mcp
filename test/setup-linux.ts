@@ -89,6 +89,10 @@ try {
   // Simulate a crash during a previous edit, before this container starts.
   await new RecoveryJournal(fixture.base, local('.state/recovery')).begin(fixture.files[0].id, {});
   assert.match(setup(), /Saved reads • ok.*Official MCP • unavailable/);
+  const inside = (...args: string[]) =>
+    execFileSync('docker', ['compose', '-p', project, 'exec', '-T', 'gateway', ...args], { cwd: dir, encoding: 'utf8' });
+  // A competing process must not be able to open another scheduler for this state.
+  assert.throws(() => inside('flock', '-n', '-E', '78', '/app/recovery/gateway.lock', 'true'), { status: 78 });
   const snapshot = () =>
     ['.env', '.state/session.json', '.state/clients.json'].map(file => readFileSync(local(file), 'utf8'));
   const initial = snapshot();
@@ -112,6 +116,15 @@ try {
   );
   assert(result.content[0].type === 'text' && JSON.parse(result.content[0].text).file.name === fixture.files[0].name);
   assert.equal(result._meta?.recovery && (result._meta.recovery as any).reason, 'EXECUTION_UNKNOWN');
+  // Operator access is local to the server. Exercise the private socket only on the isolated fixture.
+  inside('node', '--input-type=module', '-e', `
+    import {control} from './dist/control.js';
+    const url = process.argv[1];
+    const {recovery,snapshotId} = await control({action:'review',url});
+    await control({action:'acknowledge',url,id:recovery.id,snapshotId});
+    if ((await control({action:'review',url})).recovery) throw Error('Recovery marker did not clear');
+  `, fixture.files[0].url);
+  console.log('PASS exclusive gateway lock and local operator review of a persisted recovery record');
   const denied = await client.callTool({
     name: 'execute_code',
     arguments: { documentHandle: randomUUID(), code: 'return 1;' },

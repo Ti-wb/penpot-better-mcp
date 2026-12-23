@@ -12,7 +12,7 @@
     "build": "tsc",
     "start": "node dist/main.js",
     "dev": "tsx src/main.ts",
-    "check": "tsc --noEmit",
+    "check": "tsc -p tsconfig.check.json",
     "test": "tsx --test test/*.test.ts",
     "test:setup": "tsx test/setup-linux.ts",
     "test:acceptance": "npm run build && tsx test/e2e.ts && tsx test/multi-client.ts && tsx test/coordination.ts",

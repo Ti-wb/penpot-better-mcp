@@ -12,7 +12,6 @@ import { createHttpApp } from '../src/http.js';
 import { Gateway } from '../src/gateway.js';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import type { DesignAdapter } from '../src/adapter.js';
 
 test('named credentials enforce read-only at dispatch, hot revoke and fail closed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'managed-')),
@@ -36,14 +35,14 @@ test('named credentials enforce read-only at dispatch, hot revoke and fail close
     clear: () => {},
     read: async () => ({ content: [] }),
   };
+  const unexpected = async (): Promise<never> => assert.fail('Read-only access must not start the editor.');
   const gateway = new Gateway(
-    () =>
-      ({
-        checkUpstream: async () => {
-          throw Error('unreachable');
-        },
-        hasResources: false,
-      }) as DesignAdapter,
+    () => ({
+      checkUpstream: async () => { throw Error('unreachable'); },
+      hasResources: false,
+      open: unexpected, openPage: unexpected, execute: unexpected, flush: unexpected, flushPending: unexpected,
+      exportShape: unexpected, documentation: unexpected, release: unexpected, close: unexpected,
+    }),
     site,
     60000,
     undefined,

@@ -157,7 +157,7 @@ test('handle reservations and both queue bounds reject overload without leaking 
   } finally {await g.shutdown();}
   const h=fixture(1),release=gate();
   try {
-    const handles=[];for(let i=1;i<=4;i++)handles.push((await h.gateway.open(url(i))).documentHandle!);
+    const handles:string[]=[];for(let i=1;i<=4;i++)handles.push((await h.gateway.open(url(i))).documentHandle!);
     for(const adapter of h.adapters.values()){const execute=adapter.execute;adapter.execute=async(...args)=>{await release.promise;return execute(...args);};}
     const accepted=Array.from({length:32},()=>h.gateway.execute(handles[0],'increment'));
     await assert.rejects(h.gateway.execute(handles[0],'overload'),e=>e instanceof GatewayError&&e.code==='BUSY');
@@ -243,7 +243,7 @@ test('queued edits can be inspected and cancelled but dispatched scripts stay li
     await assert.rejects(g.execute(a,'b','wait',{queueId:id(2)}),{code:'ALREADY_QUEUED'});
     assert.deepEqual(g.queued(a,id(2),true),{cancelled:true});
     release.resolve();await first;await assert.rejects(second,{code:'CANCELLED'});
-    assert.equal(g.queued(a,id(2),false).state,'absent');
+    assert.deepEqual(g.queued(a,id(2),false),{state:'absent',ahead:0});
     assert.equal(f.executions.length,1);
   }finally{release.resolve();await g.shutdown();}
 });
@@ -302,7 +302,7 @@ test('credential boundaries protect handles and queue cancellation, not concurre
     await started.promise;
     const second=asB(()=>g.execute(b,'second','wait',{queueId:id(1)}));
     assert.throws(()=>asA(()=>g.queued(a,id(1),true)),{code:'ALREADY_DISPATCHED'});
-    assert.equal(asB(()=>g.queued(b,id(1),false)).ahead,1);
+    assert.deepEqual(asB(()=>g.queued(b,id(1),false)),{state:'waiting',ahead:1});
     const management=asA(()=>g.execute(a,'mgmt','wait',{scope:'management'}));
     await assert.rejects(asB(()=>g.open(url(2))),{code:'BUSY'});
     assert.deepEqual(log,['a-first']);
