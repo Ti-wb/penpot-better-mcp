@@ -1,3 +1,4 @@
+import { siteUrl } from './site.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -272,9 +273,11 @@ export class HeadlessAdapter implements DesignAdapter {
   }
 
   private observeSaves(editor: Editor) {
+    const saveUrls = new Set(['api/main/methods/update-file', 'api/rpc/command/update-file']
+      .map(path => siteUrl(this.config.baseUrl, path).href));
     const isSave = (request: Request) => {
       const url = new URL(request.url());
-      return url.origin === this.config.baseUrl && ['/api/main/methods/update-file', '/api/rpc/command/update-file'].includes(url.pathname);
+      return saveUrls.has(url.origin + url.pathname);
     };
     editor.page.on('request', request => {
       if (!editor.lost && isSave(request)) {

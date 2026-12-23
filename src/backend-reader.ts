@@ -1,3 +1,4 @@
+import { siteUrl } from './site.js';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -128,7 +129,7 @@ export class BackendReader implements SavedDocumentReader {
     return Buffer.concat(chunks, bytes);
   }
   private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (raw: Buffer, snapshotId: string) => T): Promise<T> {
-    const url = new URL('/api/rpc/command/' + command, this.config.baseUrl);
+    const url = siteUrl(this.config.baseUrl, 'api/rpc/command/' + command);
     const fileId = command === 'get-file' ? params.id : undefined;
     let fingerprint: string | undefined;
     try {

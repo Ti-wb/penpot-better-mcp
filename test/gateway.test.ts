@@ -140,3 +140,18 @@ test('HTTP requires bearer auth, rejects browser origins and serves a real MCP c
     assert.equal(failed.isError,true);
   } finally { await client.close(); await gateway.shutdown(); server.closeAllConnections(); await new Promise<void>(r=>server.close(()=>r())); }
 });
+
+test('site roots preserve deployment paths and reject ambiguous workspace targets', async () => {
+  const { loadConfig } = await import('../src/config.js');
+  const config = loadConfig({PENPOT_BASE_URL: base + '/design/penpot'});
+  assert.equal(config.baseUrl, base + '/design/penpot/');
+  assert.equal(config.pluginWsPath, '/design/penpot/mcp/ws');
+  const scoped = url.replace(base, base + '/design/penpot');
+  assert.equal(parseDocument(scoped, config.baseUrl).url.split('#')[0], config.baseUrl);
+  for (const invalid of [url,scoped.replace('penpot/', 'penpot-other/'), scoped + '&file-id=' + page,
+    scoped.replace('#/workspace?', '?file-id=' + page + '&'), scoped.replace('#/workspace?', '#/workspace/' + team + '/' + page + '?'),
+    scoped.replace('workspace','view'),scoped + '&page-id=', scoped.replace('penpot/', 'penpot/../')])
+    assert.throws(() => parseDocument(invalid, config.baseUrl), GatewayError);
+  for (const invalid of ['http://other.test','https://other.test/root%2F','https://user@other.test','https://other.test?q=x'])
+    assert.throws(()=>loadConfig({PENPOT_BASE_URL:invalid}));
+});

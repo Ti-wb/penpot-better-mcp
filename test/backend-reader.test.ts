@@ -191,3 +191,17 @@ test('saved reads launch no browser, share the write/save queue and allow other 
     await assert.rejects(g.read(url().replace(base,'https://evil.example')),code('SITE_NOT_ALLOWED'));
   }finally{release.resolve();await g.shutdown();}
 });
+
+test('a subpath scopes RPC calls, path cookies and generated links together', async()=>{
+  const root=base+'/penpot/';
+  const f=await fixture(async(input,init)=>{
+    assert.equal(String(input),root+'api/rpc/command/get-project-files');
+    assert.equal(new Headers(init?.headers).get('cookie'),'auth-token=synthetic-session');
+    return Response.json([{id:id(1),name:'Demo',teamId:id(0),projectId:id(2)}]);
+  });
+  try {
+    await f.session([{...cookie,path:'/penpot/'},{...cookie,path:'/other/',name:'unrelated'}]);
+    const reader=new BackendReader({baseUrl:root,storageState:f.storageState,timeoutMs:1000},f.diagnostics,f.reader['fetcher']);
+    assert.equal(data(await reader.list({teamId:id(0),projectId:id(2)})).items[0].url,url().replace(base+'/',root));
+  }finally{await f.close();}
+});
