@@ -1,65 +1,54 @@
 # Browserless reads
 
-**English** | [繁體中文](browserless-reads.zh-TW.md) | [README](../README.md)
+**English** · [繁體中文](browserless-reads.zh-TW.md) · [README](../README.md)
 
-`read_document` reads saved design data over HTTP without Chromium, the plugin, or the official MCP sidecar. It reuses the local login session; no new configuration or token is required. Editing, rendering, and arbitrary Plugin JavaScript still use the existing browser path. This MVP reduces runtime resources; the supplied image still includes Chromium.
+Use `read_document` with an editor URL. The gateway requests saved JSON using the signed-in session. Listing and reading work without a document handle, Chromium or the official MCP sidecar. Live layout, selection, rendering, image export and Plugin JavaScript need the editor.
 
-## Find a document
+## Choose the smallest useful response
 
-Skip discovery if you already have a workspace URL. Otherwise call `list_documents({})` for teams, `list_documents({teamId})` for projects and `list_documents({teamId, projectId})` for files. Results include `kind`, `items`, `total` and `nextOffset`. Pass a file's `url` to `read_document` or `open_document`.
+| `view` | Penpot command | Result | `snapshotId` |
+|---|---|---|---|
+| `summary` (default) | `get-file` | File, version, revision, pages, counts and edit access if provided | Yes |
+| `shapes` | `get-file` | Selected raw fields on one page, paginated by ID | Yes |
+| `stats` | `get-file-stats` | Whole-file statistics, including counts by type | No |
+| `tokens` | `get-file-tokens` | DTCG design tokens, or `null` for no content | No |
+| `page` | `get-page` | Page identity and saved object map | No |
+| `subtree` | `get-page` | Object and descendants. Requires `objectId` and a page in the URL or `pageId` | No |
 
-Each call fetches one current list under the signed-in account, skips deleted entries and sorts by ID. Pages default to 100 items and allow up to 200. Pass `offset: nextOffset` until `nextOffset` is `null`. Lists have no cache or cross-page snapshot. Listing never opens an editor or waits for file edits.
-
-## Use
-
-Call the tool directly with a workspace URL, without `open_document`:
+Tool calls below use pseudocode with decoded JSON results. Skip listing if you already know the URL.
 
 ```js
-read_document({url}) // file identity, revision, pages and shape counts
-read_document({url, view: "shapes", pageId, limit: 500,
-  fields: ["name", "type", "x", "y", "width", "height", "fills", "content"]})
-// Continue using the first response's snapshotId and nextOffset:
-read_document({url, view: "shapes", pageId, limit: 500,
-  fields: ["name", "type", "x", "y", "width", "height", "fills", "content"],
-  offset: nextOffset, snapshotId})
+list_documents({})                              // teams
+list_documents({teamId})                        // projects
+list_documents({teamId, projectId, query})      // files
+list_documents({teamId, query, searchFiles:true})
+
+read_document({url})
+read_document({url, view:"stats"})
+read_document({url, view:"tokens"})
+read_document({url, view:"page", pageId})
+read_document({url, view:"subtree", pageId, objectId})
+
+const fields = ["name", "type", "x", "y", "width", "height", "fills", "content"]
+const batch = {url, view:"shapes", pageId, limit:500, fields}
+const first = await read_document(batch)
+if (first.nextOffset !== null) {
+  await read_document({...batch, offset:first.nextOffset, snapshotId:first.snapshotId})
+}
 ```
 
-`pageId` defaults to the URL's page, then the first page. `shapeIds` selects up to 200 known IDs; otherwise shapes are sorted by ID and paginated. `id` is always returned; other fields are raw backend camelCase keys. For example, backend `type: "frame"` corresponds to a Plugin board, and rich text is in `content`. These are JSON records, not Plugin objects or computed layout. The root frame is excluded from counts/results. Summary counts include nested shapes.
+File items include `url`. Use `query` to filter a list. Team-wide search uses Penpot's `search-files` and returns `path` with team, project and file names. Show the paths when names collide. Lists omit deleted items and use `offset` with `nextOffset`, 100 items by default and up to 200. Each request fetches a fresh list. There is no cross-page snapshot for discovery.
 
-A scan ends when `nextOffset` is `null`. Pass the **same fields, page and filters** with `snapshotId` on later batches. `SNAPSHOT_CHANGED` means restart the scan; no historical snapshots are retained. Without that guard, each call reads the current saved state independently.
+For shapes, `pageId` defaults to the page in the link and then the first page. Supply up to 200 `shapeIds` or page through results. The root frame is excluded from shape scans and summary counts. Nested objects count individually. `id` is always returned. Other fields use backend camelCase keys. A `frame` corresponds to a Plugin board. Rich text lives in `content`.
 
 ## Consistency and limits
 
-- Reads do not close browsers retained by earlier editing. Release finished edit handles with `close_document`; ongoing same-file reads also postpone the existing idle timer.
-- Same-file calls share the gateway's write queue. A read waits for earlier accepted writes and their save confirmation. A read immediately after deferred writes includes the save wait and a fresh full-file fetch. It cannot see unsaved changes in other gateways or human editors, and does not make a multi-call workflow transactional.
-- Each `read_document` call sends `get-file` to Penpot, including `If-None-Match` when cached. Penpot's ETag includes identity, file versions and permissions. A 304 reuses serialized data; a change downloads a fresh file. Failed authorization/network requests never serve cached data. Credential changes clear the cache.
-- Requests use cookies matching the configured origin, path, security and expiry; redirects are rejected. No cookies, content, URLs or file IDs are added to diagnostics. Viewer/share links remain unsupported. The MVP uses session cookies; standalone PAT configuration is future work.
-- At most two reads execute concurrently, independently of browser capacity. Same-file and global queue limits still apply. Cache: four files and **32 MiB total serialized data**; HTTP response: **32 MiB decompressed**; tool output: **4 MiB**; batch: up to **1,000 shapes**. These MVP limits are fixed. Decoding and in-flight data use additional transient RAM. Even a 304 reparses the cached JSON; retaining serialized bytes instead of decoded trees trades some CPU for bounded persistent storage.
-- Unlike reading an already loaded editor, every call adds backend/network work. A 304 reduces transfer and decoding on the server, but still requires metadata/permission checks. High backend latency or load can reduce or reverse the speed advantage, especially for tiny reads.
-- Cold reads and cache misses fetch the **whole file**. Field selection/pagination reduce MCP output, not that initial download. No ETag means a full fetch each time. The cache is in memory and cleared on successful shutdown. The existing `PENPOT_TIMEOUT_MS` applies to each backend HTTP request; Compose currently uses its built-in default.
+- Keep page, filters, fields and `snapshotId` fixed until `nextOffset` is `null`. On `SNAPSHOT_CHANGED` start over. Pass `expectedSnapshotId` when editing from this data. Unversioned views are independent fresh reads. Never splice them into a snapshot or use them as a precondition.
+- The gateway serializes reads with file writes and waits for earlier saves. A recovery marker allows inspection of the current saved version while edits stay paused. It cannot confirm the original script. Reads do not extend an existing editor's idle timer. Changes still unsaved in other editors are invisible.
+- Versioned reads initially download the entire file. Projection and batches limit client output. With a usable ETag, each request revalidates access with Penpot. A 304 still reparses cached JSON. Observed save requests evict the file. Session changes clear the cache. Network and permission failures never return stale data.
+- Up to two backend reads run concurrently. Cached serialized JSON is limited to four files and 32 MiB total. Each decompressed response is limited to 32 MiB. Tool output is limited to 4 MiB. Shape batches allow 1,000 items and up to 32 selected fields. Decoding also needs temporary RAM.
+- Only matching session cookies are sent to the configured site and subpath. Redirects are refused. These [backend commands](https://github.com/penpot/penpot/blob/2.20.0/backend/src/app/rpc/commands/files.clj) are version-sensitive. Check server compatibility after an upgrade.
 
-## Feasibility and next steps
+## Evidence
 
-| Direction | Benefit | Tradeoff / status |
-|---|---|---|
-| Full JSON snapshot + ETag | Removes browser startup/residency and repeated file transfer; simple schema-aware reads | Implemented MVP; initial full download and a server round trip per call remain |
-| `get-page` / object subtree, then fragment caching | Less cold-read transfer and decoding for a small part of a huge file | Next step; `get-page` lacks the same file ETag contract, so snapshot consistency needs additional version checks |
-| Webhook-fed read index | Repeated searches/aggregations avoid full design decoding | Larger service with synchronization, permission revalidation, storage and stale-index recovery; premature for this gateway |
-
-The backend APIs are viable but version-sensitive internal RPCs, not the Plugin API contract. The MVP requests JSON without advertising pointer/objects-map features so the backend resolves those structures. Do not silently reinterpret arbitrary `execute_code` as read-only, or return stale cache entries just to avoid network latency. Images, font/layout calculations, selection and Plugin storage require the browser path.
-
-Sources: [official access-token integration](https://help.penpot.app/technical-guide/integration/), [`get-file`, `get-page` and authorization in Penpot 2.18.6](https://github.com/penpot/penpot/blob/2.18.6/backend/src/app/rpc/commands/files.clj), [ETag middleware](https://github.com/penpot/penpot/blob/2.18.6/backend/src/app/rpc/cond.clj), [feature compatibility](https://github.com/penpot/penpot/blob/2.18.6/common/src/app/common/features.cljc).
-
-## Validation
-
-`npm run test:reads` uses dedicated acceptance files and removes only its own test shapes/pages. It compares saved fields with the Plugin API, exercises deferred-write visibility and page reads, checks snapshot invalidation, then compares cold/warm scans, a single-shape lookup and eight concurrent readers. Set `READ_SHAPES` (default 3000) and `READ_SAMPLES` (default 12) to change the workload. For an existing site, configure the manifest, session path, and upstream addresses in your private `.env`, then run `node --env-file=.env --import tsx test/browserless.ts`; see [testing](testing.md).
-
-Results are written to ignored `test-results/` files; keep deployment-specific reports local. Browser RSS is a sum across browser processes, not unique physical memory; Node RSS includes test/client/serialization allocations. A cold scan clears the file cache/reopens the editor inside an already running gateway; it includes editor startup only for the browser path. Warm scans use equal field projections. Timings include the native 2.20 Plugin save wait and exclude the separate gateway flush. These are workload-specific measurements, not a universal speed guarantee. The short soak does not prove leak freedom, and CPU usage was not measured independently.
-
-Unit tests cover denied/expired sessions, credential rotation, cache failure, output limits and queue behavior with mocked backend responses. Real-instance tests use the authorized test account; live read-only-role and permission-revocation scenarios have not been exercised.
-
-## Performance guidance
-
-Compare both paths on the same page with identical fields, batch sizes, and fixture shapes. Measure cold scans, warm scans, single-shape lookups, and concurrent readers separately. Include save confirmation when timing a write followed by a read.
-
-Backend reads avoid browser startup and editor residency, but every call still incurs backend/network work. High backend latency can reduce that benefit. Closing edit handles releases retained browsers; pure reads then require no browser processes. Use the [performance guide](performance.md) to measure your own workload and retain environment details and raw results only in ignored local reports.
+`npm run test:reads` compares equal field scans against the Plugin, a second page with nested text, version conflicts, warm and cold queries and concurrent reads. The [performance guide](performance.md) includes decoded bytes, latency and limits. The [isolated write study](write-research.md) exercises actual team membership revocation with a second test account. Backend writing is unavailable to clients.
