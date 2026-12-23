@@ -47,6 +47,22 @@ export class HeadlessAdapter implements DesignAdapter {
   private get page() { return this.editor?.page; }
   get hasResources() { return !!(this.browser || this.context || this.client || this.sockets.size); }
 
+  get editorStatus() {
+    return !this.editor ? 'idle' as const : this.editor.lost ? 'offline' as const :
+      !this.editor.ready ? 'starting' as const : 'ready' as const;
+  }
+
+  async checkUpstream() {
+    const client = new Client({name:'penpot-better-mcp-check', version:'1'});
+    const url = new URL(this.config.upstreamHttp);
+    url.searchParams.set('userToken', randomBytes(32).toString('hex'));
+    try {
+      await client.connect(new StreamableHTTPClientTransport(url, {requestInit:{redirect:'error'}}), {timeout:5000});
+      const {tools} = await client.listTools(undefined,{timeout:5000});
+      if (!tools.some(t => t.name === 'execute_code')) throw new Error('Missing official execution tool');
+    } finally { await client.close().catch(()=>{}); }
+  }
+
   private binding(target: DocumentTarget): Binding {
     const existing = this.bindings.get(target);
     if (existing) return existing;

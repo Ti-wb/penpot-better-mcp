@@ -1,23 +1,25 @@
 import express from 'express';
-import { timingSafeEqual } from 'node:crypto';
+import { authenticate, type Authorize } from './access.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { GatewayApi } from './gateway.js';
 import { createMcpServer } from './server.js';
 
-export function createHttpApp(gateway: GatewayApi, token: string) {
-  if (token.length < 32) throw new Error('Gateway bearer token must be at least 32 characters');
-  const expected = Buffer.from(`Bearer ${token}`);
+export function createHttpApp(gateway: GatewayApi, token: string | Authorize) {
+  if (typeof token === 'string' && token.length < 32) throw new Error('Gateway bearer token must be at least 32 characters');
+  const authorize: Authorize = typeof token === 'string'
+    ? async header => authenticate(header, [{name:'default',role:'edit', token}]) : token;
   const app = express();
   app.disable('x-powered-by');
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', service: 'penpot-better-mcp' }));
-  app.use('/mcp', (req, res, next) => {
-    const supplied = Buffer.from(req.headers.authorization || '');
-    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) { res.status(401).json({ error: 'unauthorized' }); return; }
+  app.use('/mcp', async (req, res, next) => {
+    const principal = await authorize(req.headers.authorization || '').catch(() => undefined);
+    if (!principal) { res.status(401).json({ error: 'unauthorized' }); return; }
+    res.locals.principal = principal;
     if (req.headers.origin) { res.status(403).json({ error: 'browser_origins_not_supported' }); return; }
     next();
   });
   app.post('/mcp', express.json({ limit: '1mb' }), async (req, res) => {
-    const server = createMcpServer(gateway);
+    const server = createMcpServer(gateway, res.locals.principal);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
     try { await server.connect(transport); await transport.handleRequest(req, res, req.body); }

@@ -9,8 +9,9 @@ import type { ListOptions, ReadOptions, SavedDocumentReader } from './backend-re
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
+  status?: (url?: string) => Promise<Record<string,unknown>>;
 };
-interface Entry { fileId: string; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
+interface Entry { fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 
 /** One queue/adapter per file, sharing a bounded warm-browser pool. */
 export class Gateway implements GatewayApi {
@@ -42,7 +43,7 @@ export class Gateway implements GatewayApi {
   }
   private create(fileId: string): Entry {
     const adapter = this.adapter(fileId);
-    const entry = { fileId, pending: 0, worker: new DocumentWorker(adapter, this.baseUrl, this.idleMs, this.diagnostics,
+    const entry = { fileId, adapter, pending: 0, worker: new DocumentWorker(adapter, this.baseUrl, this.idleMs, this.diagnostics,
       this.pool.register(() => adapter.close(), () => adapter.hasResources)) };
     this.workers.set(fileId, entry); return entry;
   }
@@ -126,6 +127,32 @@ export class Gateway implements GatewayApi {
       this.docs ??= new DocumentWorker(this.adapter(), this.baseUrl, this.idleMs, this.diagnostics);
       return this.docs.documentation(name, args);
     });
+  }
+  status(url?: string) { return this.admit('gateway_status', () => this.checkStatus(url)); }
+  private async checkStatus(url?: string) {
+    const file = url ? parseDocument(url, this.baseUrl) : undefined;
+    const check = async (fn?: () => Promise<unknown>) => {
+      if (!fn) return 'unchecked';
+      try { await fn(); return 'ok'; }
+      catch (error) { return error instanceof GatewayError ? error.code : 'unavailable'; }
+    };
+    const adapter = this.adapter();
+    const login = await check(this.reader?.checkLogin?.bind(this.reader));
+    const [upstream,read] = await Promise.all([
+      check(adapter.checkUpstream?.bind(adapter)),
+      login === 'ok' ? check(this.list ? () => this.list!({limit:1}) : undefined) : 'unchecked',
+    ]);
+    let canEdit: boolean | 'unchecked' = 'unchecked';
+    const access = file && login === 'ok' ? await check(async () => {
+      const result = await this.read(file.url);
+      const part = result.content[0];
+      if (part.type === 'text') canEdit = JSON.parse(part.text).canEdit ?? 'unchecked';
+    }) : 'unchecked';
+    const worker = file ? this.workers.get(file.fileId) : undefined;
+    return {login, read, upstream, editor: worker?.adapter.editorStatus ?? 'unchecked',
+      fileRead: access, fileEdit: canEdit, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
+      ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
+        : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before editing.'} : {})};
   }
   shutdown(): Promise<void> {
     this.closing ??= this.shutdownWorkers().finally(() => { this.closing = undefined; });

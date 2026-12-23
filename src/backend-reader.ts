@@ -29,9 +29,10 @@ export type ListOptions = z.input<typeof listOptionsSchema>;
 export interface SavedDocumentReader {
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   list?(options?: ListOptions): Promise<CallToolResult>;
+  checkLogin?(): Promise<void>;
   clear(): void;
 }
-type ReadCommand = 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
+type ReadCommand = 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
@@ -176,6 +177,13 @@ export class BackendReader implements SavedDocumentReader {
       throw new GatewayError('BACKEND_UNAVAILABLE', 'Cannot read from the configured Penpot backend. Check connectivity and the local session.');
     }
   }
+  async checkLogin(): Promise<void> {
+    await this.bounded(() => this.request('get-profile', {}, raw => {
+      const user = parseJson(raw);
+      if (!object(user) || !identifier.safeParse(user.id).success || !user.email || user.id === rootId)
+        throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login to renew the Penpot session.');
+    }));
+  }
   async list(input: ListOptions = {}): Promise<CallToolResult> {
     const parsed = listOptionsSchema.safeParse(input);
     if (!parsed.success || (parsed.data.projectId && !parsed.data.teamId)) {
@@ -227,6 +235,8 @@ export class BackendReader implements SavedDocumentReader {
     });
     const output: ObjectData = {source: 'backend', consistency: 'saved', snapshotId,
       file: {id: file.id, name: file.name, revision: file.revn, version: file.vern}, pages};
+    if ('permissions' in file && object(file.permissions) && typeof file.permissions.canEdit === 'boolean')
+      output.canEdit = file.permissions.canEdit;
     if (options.view === 'shapes') {
       // Stable ID order plus snapshotId lets callers detect edits between batches.
       const ids = (options.shapeIds ? [...new Set(options.shapeIds)] : Object.keys(selected.objects)).filter(id => id !== rootId && Object.hasOwn(selected.objects, id)).sort();

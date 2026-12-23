@@ -1,3 +1,4 @@
+import { managedAccess } from './access.js';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -20,7 +21,9 @@ async function main() {
   let closeTransport: () => Promise<void>;
   let mcp: ReturnType<typeof createMcpServer> | undefined;
   if (process.argv.includes('--http')) {
-    const token = (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();
+    const policy = process.env.GATEWAY_ACCESS_FILE;
+    const token = policy ? await managedAccess(policy, config.baseUrl)
+      : (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();
     const app = createHttpApp(gateway, token);
     const server = app.listen(Number(process.env.PORT || 3000), process.env.HOST || '127.0.0.1');
     closeTransport = () => new Promise<void>((resolve, reject) => {
@@ -29,6 +32,7 @@ async function main() {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.once('listening', resolve); });
     console.error('Penpot Better MCP HTTP listener ready');
   } else {
+    if (process.env.GATEWAY_ACCESS_FILE) throw new Error('Use ./setup connect to share the HTTP service.');
     mcp = createMcpServer(gateway);
     const transport = new StdioServerTransport();
     closeTransport = () => mcp!.close();
