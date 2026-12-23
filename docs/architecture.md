@@ -1,71 +1,72 @@
 # Architecture and diagnostics
 
-**English** | [繁體中文](architecture.zh-TW.md) | [README](../README.md)
+**English** · [繁體中文](architecture.zh-TW.md) · [README](../README.md)
 
 ```mermaid
 flowchart LR
-  C[MCP clients] --> G[Gateway / document handles]
-  G --> Q1[File A queue]
-  G --> Q2[File B queue]
-  Q1 --> A[Per-file DesignAdapter / bounded browser pool]
-  Q2 --> A
-  A --> U[Private official MCP sidecar]
+  C[MCP clients] -->|HTTP| G[Gateway]
+  S[setup connect] -->|HTTP| G
+  A[Local operator] -->|Unix socket| G
+  G --> Q[One FIFO per file]
+  G -->|Discovery| D[BackendReader]
+  Q -->|Saved state| D
+  Q --> J[Local recovery journal]
+  Q --> W[Bounded browser pool]
+  W --> U[Private official MCP]
   U <--> R[WebSocket relay]
-  R <--> P[Headless Chromium / official Plugin]
-  P --> B[Penpot backend / signed-in session]
-  Q1 --> D[BackendReader / saved JSON and ETag cache]
-  G -->|list_documents| D
-  Q2 --> D
+  R <--> P[Managed editor and Plugin]
+  P --> B[Penpot site]
   D --> B
 ```
 
-## Scheduling and connections
+## Access and routing
 
-- Workers are keyed by normalized file ID. Pages, team URL variants, and UUID casing for one file share a queue. Each file has its own adapter, browser, context, editor, and MCP routing token.
-- The pool defaults to two browsers and reclaims only idle workers after confirming saves. There are at most 32 accepted operations per file, 128 globally, and 128 handles, including reservations during opening. API documentation, `list_documents` and `read_document` requests do not allocate a browser. Saved reads use the same file queue and flush pending writes; they do not consume a new browser slot.
-- Playwright relays only the site’s `mcp/ws` under its configured base path. Collaboration and backend requests retain Penpot authentication. New guided installs select `PENPOT_MCP_ROUTING=paired` for the pinned private `--multi-user` sidecar. A fresh random HTTP/WebSocket token per editor lets the official server select its sole session. A second session causes refusal, with no replay. In this mode the relay does not parse handshake frames. Use `explicit` (the manual default) for other servers. It passes the acknowledged `sessionId` when supported. Legacy 2.18 uses token pairing alone.
-- Sidecar tokens pair connections; they do not authorize users. Sidecar ports remain private. A gateway's bearer token or stdio process represents one trusted identity; document handles do not add an authorization boundary.
+- Each installation uses one configured site and one signed-in account. The Linux wizard creates a private session and per-client credentials. HTTP authenticates every request against the active policy, site and session fingerprint. Read-only handlers omit all editor tools. Downgrading access drains accepted work and retires affected editors.
+- `./setup connect` bridges SDK stdio to the same loopback HTTP process. Compose locks the recovery directory with `flock`. This protects one installation. Separately deployed gateways do not coordinate. The manual single-token workflow grants full editing.
+- Profiles use HTTPS except for loopback test sites. The editor, backend and Plugin relay share the site subpath. Routing rejects viewer links, conflicting IDs and other sites. An unqualified page becomes bound to the actual page on open. Handles remain page-specific through eviction.
+- Guided installs select `PENPOT_MCP_ROUTING=paired` with the pinned private official `--multi-user` server. Each new managed tab gets a fresh HTTP and WebSocket pairing token. The relay forwards only the site's MCP socket without parsing the handshake. The official server selects a sole session or refuses dispatch. These tokens are internal routing data. Keep sidecar ports private.
+- Manual deployments default to `explicit`. The relay obtains the acknowledged `sessionId` when supported. The legacy 2.18 service uses token pairing. Collaboration traffic continues to Penpot.
 
-## Saving and recovery
+## Scheduling and resources
 
-`execute_code` checks file/page identity in the script dispatch, avoiding an extra warm-path RPC; exports check separately. Page handles switch through the Plugin and reuse the editor. If a script navigates away, the next mismatched script is rejected before execution.
+A normalized file ID selects one queue for all pages and credentials. Each credential and file pair owns its editor, handles and Plugin storage. A credential handoff confirms pending saves first. The default pool admits two independent browsers. Saved reads share the queue, preserve the idle deadline and need no additional browser. The reader revalidates with Penpot on every request. See [read limits](browserless-reads.md).
 
-The 2.20 Plugin awaits `waitForSave` on successful scripts in a ready workspace. When no `update-file` request is unfinished or failed, the gateway can return `_meta.saveState=confirmed` immediately, even in `deferred` mode. After a thrown script a guarded no-op in the original workspace lets the official handler perform its native wait. Only legacy builds use the 750 ms stable UI indicator. Use `flush_document` for unconfirmed work.
+Only idle editors can be evicted. The ten-minute timer retries a failed close next cycle. With under 512 MiB available according to Node, a cold admission first tries idle reclamation and can return `MEMORY_PRESSURE`. Browser count cannot bound per-file RAM. After each Plugin response, clearing inspector references preserves MCP logs and Plugin storage without forcing garbage collection. See [performance](performance.md).
 
-Leaving the file during a script triggers `EXECUTION_UNKNOWN`. Upstream rollback notices, including those on internal identity probes, surface as `CHANGES_ROLLED_BACK` and invalidate old handles for execution and save confirmation.
+The gateway accepts 32 operations per file, 128 globally and up to 128 handles including opening reservations. HTTP bodies are limited to 1 MiB and scripts to 100,000 characters. Cancellation applies to waiting file edits only. A versioned edit waits for previous saves, prepares the correct page and checks the snapshot immediately before dispatch. The script checks context in the same call. Exports check separately.
 
-Page changes, close, and reclamation confirm saves first. Unconfirmed saves retain a live editor; a lost editor releases resources but still reports `SAVE_UNCONFIRMED`. Browser/page loss or timeout during unconfirmed work invalidates old handles for execution and flush. Fresh handles allow readback without resolving the old write's uncertainty. Dispatched code is never automatically replayed; a timeout terminates the old browser to prevent late edits.
+`scope:"management"` blocks new calls, drains prior work and saves, runs the authorized script, then clears all handles and caches. A pending recovery blocks this operation. Arbitrary JavaScript must be trusted to declare this scope. The scheduler cannot enforce a cross-system transaction or limit `penpotMgmt` to one file.
 
-Initialization failures release incomplete resources; failed idle reclamation retries on the next idle cycle. Shutdown drains accepted work and saves before closing transports. Failure keeps the recovery endpoint available and retries every 5 seconds; Compose allows 5 minutes before a forced stop. Handles exist only in the gateway process and expire on restart.
+## Saving and review
 
-The adapter clears inspector references with `Runtime.discardConsoleEntries` after plugin results, preserving MCP logs and Plugin storage without forcing GC. See [performance](performance.md) for measurement guidance and the [agent guide](agent-guide.md) for recovery steps.
+1. Before dispatch, a private intent record is created in `.state/recovery` under a hash of site and file ID. It stores a random ID, timestamp and reason. Crashes can leave a conservative hold even if the script never ran.
+2. In a ready 2.20 workspace, the official Plugin waits for `waitForSave` even with deferred calls. A successful response with no unresolved or failed save request can confirm the edit. On a thrown script, a guarded no-op in the original editor can supply the native wait. A failed script stays failed. Only 2.18 uses a stable toolbar indicator.
+3. Timeouts retire the editor. A rollback may be reported on the next successful result, including a probe. When a rejection lacks affected IDs, a single guarded no-op can collect the detailed notice. There is no automatic replay.
+4. Unknown execution, unconfirmed saving and rollbacks suspend this file across restarts. Saved reads include `recovery`. A local operator reviews the current snapshot through a private Unix socket. Acknowledgement closes stale editors and revalidates the snapshot before resuming. Discarding edits still stuck in a live editor requires an additional explicit confirmation. See [operator instructions](linux.md).
+5. Maintenance drains the gateway before stopping. On signal shutdown, failure keeps recovery available and retries every five seconds. Compose allows five minutes before forced termination. Reopen handles after restarting.
+
+`/healthz` checks liveness. Authenticated `gateway_status` reports login, dashboard reads, upstream, browser count, outstanding work and optional file access. Unchecked items are distinct from failures. Client connection and read timestamps live only in memory and exclude setup probes.
 
 ## Diagnostic logs
 
-Each operation emits a JSON line to stderr; stdio stdout is reserved for MCP. `PENPOT_DIAGNOSTICS=false` disables routine logs. Compose rotates Docker `local` logs at 10 MB, retaining up to 3 files; native processes need host-managed rotation. Logs omit URLs, file/page IDs, handles, code, result contents, accounts, and credentials.
+Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in stdio mode. `PENPOT_DIAGNOSTICS=false` disables routine logs. Compose rotates Docker `local` logs at 10 MB, retaining up to 3 files. Native processes need host-managed rotation. Logs omit URLs, file/page IDs, handles, code, result contents, accounts, and credentials.
 
 | `event=request` field | Meaning |
 |---|---|
-| `requestId`, `workerId` | Random correlation IDs, not document IDs |
-| `operation`, `outcome`, `errorCode` | Operation, result, and safe error category; no raw exceptions |
+| `requestId`, `workerId` | Random IDs for correlating operations |
+| `operation`, `outcome`, `errorCode` | Operation, result, and safe error category without raw exceptions |
 | `queueMs`, `queuedAhead` | Same-file queue wait and pending work on arrival |
 | `workerWaitMs` | Waiting for browser capacity or reclamation |
 | `activationMs` | Initialization/page switching, excluding nested upstream, save, and cleanup time |
 | `upstreamMs`, `upstreamCalls` | MCP round-trip time/count, including serialization, network, Plugin execution and native saving |
-| `backendMs`, `backendCalls`, `cacheRevalidations` | List and file HTTP/decode time, request count and validated 304 hits |
+| `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | List and file HTTP/decode time, request count, decoded body bytes and validated 304 hits |
 | `saveMs`, `cleanupMs` | Save confirmation and resource cleanup, without double-counting cleanup |
-| `totalMs` | Includes queue time; excludes frontend HTTP transport and agent thinking |
-| `responseContentBytes` | UTF-8 size of content text/base64, not total wire size |
-| `connectionProbeRetries` | Read-only connection probes, not write retries |
+| `totalMs` | Includes queue time. Excludes frontend HTTP transport and agent thinking |
+| `responseContentBytes` | UTF-8 size of content text or base64 before transport framing |
+| `connectionProbeRetries` | Read-only connection probe retries |
 
-Phases do not double-count time. `BUSY` is logged before queue admission; HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation; only unexpected losses emit `editor_lost`.
+Phases do not double-count time. `BUSY` is logged before queue admission. HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation. Only unexpected losses emit `editor_lost`.
 
 Shutdown failures always log `shutdown_failed`, `errorCode`, and `retryMs`, even with routine logging disabled. `test:diagnostics` measures logging overhead.
-
-## Authorization and future extensions
-
-Login saves only Playwright storageState with file mode `0600`, excluded from Git, images, and logs. Automatic SSO/MFA session renewal is not implemented. JavaScript execution is trusted code under one account, without tenant isolation; viewer links cannot gain editor permissions through the gateway.
-
-`DesignAdapter` exposes open, execute, save, export, and reclamation without Playwright types. `BackendReader` uses scoped session cookies, fixed-origin HTTP requests, and permission-aware ETag validation for cached files. Dashboard lists always use fresh responses. It retains at most four serialized files / 32 MiB, with at most two concurrent reads and no stale fallback. The [browserless read guide](browserless-reads.md) explains data and compatibility boundaries. Multiple users additionally require identity-to-worker mapping, isolated sessions, and quotas.
 
 For upgrades, compare the official 2.20.0 [session routing](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/PluginBridge.ts), [native save handling](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/plugin/src/task-handlers/ExecuteCodeTaskHandler.ts) and [rollback notices](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/RollbackNotices.ts). Run [integration tests](testing.md) against the matching release.

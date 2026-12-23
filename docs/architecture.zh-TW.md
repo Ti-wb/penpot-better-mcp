@@ -1,48 +1,55 @@
 # 架構與診斷
 
-[English](architecture.md) | **繁體中文** | [README](../README.zh-TW.md)
+[English](architecture.md) · **繁體中文** · [首頁](../README.zh-TW.md)
 
 ```mermaid
 flowchart LR
-  C[MCP clients] --> G[Gateway / document handles]
-  G --> Q1[檔案 A 佇列]
-  G --> Q2[檔案 B 佇列]
-  Q1 --> A[每檔 DesignAdapter / 有界瀏覽器池]
-  Q2 --> A
-  A --> U[私有官方 MCP sidecar]
+  C[MCP clients] -->|HTTP| G[Gateway]
+  S[setup connect] -->|HTTP| G
+  A[Local operator] -->|Unix socket| G
+  G --> Q[One FIFO per file]
+  G -->|Discovery| D[BackendReader]
+  Q -->|Saved state| D
+  Q --> J[Local recovery journal]
+  Q --> W[Bounded browser pool]
+  W --> U[Private official MCP]
   U <--> R[WebSocket relay]
-  R <--> P[Headless Chromium / 官方 Plugin]
-  P --> B[Penpot backend / 已登入 session]
-  Q1 --> D[BackendReader / 已儲存 JSON 與 ETag 快取]
-  G -->|list_documents| D
-  Q2 --> D
+  R <--> P[Managed editor and Plugin]
+  P --> B[Penpot site]
   D --> B
 ```
 
-## 排程與連線
+## 授權與連線
 
-- Worker 以正規化 file ID 索引；同檔不同頁面、team URL 或 UUID 大小寫共用佇列。每檔有獨立 adapter、browser、context、editor 與 MCP 路由 token。
-- 瀏覽器池預設容量為兩個，只在確認儲存後回收閒置 worker。接受中的操作上限為每檔 32、全域 128，handles 上限為 128，包含開檔中的預留額度。API 文件查詢、`list_documents` 和 `read_document` 都不配置瀏覽器。`read_document` 沿用同檔佇列並確認先前寫入已儲存，不佔用新的瀏覽器名額。
-- Playwright 只改送指定站點基底路徑下的 `mcp/ws`，協作連線與後端使用原有認證。新安裝精靈針對已固定的官方 `--multi-user` 服務選擇 `PENPOT_MCP_ROUTING=paired`。每次建立編輯器都換新 token 配對 HTTP 和 WebSocket，官方選擇唯一 session，遇到多個候選就拒絕派送，Gateway 不解析握手也不重送。其他服務請用手動部署的預設值 `explicit`，在支援時指定握手確認的 `sessionId`。2.18 沿用 token 配對。
-- Sidecar token 用於連線配對，不代表使用者授權；其 ports 不對外公開。Gateway 的 bearer token 或 stdio process 代表同一可信任身分，handle 不提供額外授權邊界。
+- 每份安裝對應一個站點及一位登入者。Linux 精靈建立私有登入檔與個別 client 憑證。每次 HTTP 請求都核對目前的授權、站點及登入檔指紋。唯讀連線只註冊三項查詢工具。降權時會等待已接受的工作結束，並關閉受影響的編輯器。
+- `./setup connect` 使用 SDK 將 stdio 請求轉送至同一個本機 HTTP 服務。Compose 以 `flock` 鎖定復原目錄，限制同一份安裝只啟動一個 Gateway。獨立部署之間不共用排程。手動模式的單一 token 具有完整編輯權限。
+- 除了本機 loopback 測試站，一律使用 HTTPS。編輯器、後端與外掛中繼共用站點子路徑。拒絕分享與檢視連結、衝突 ID 及跨站連結。開檔時若未指定頁面，會綁定實際開啟的頁面。回收後仍保留 handle 的目標頁面。
+- 精靈用 `PENPOT_MCP_ROUTING=paired` 搭配固定的私有官方 `--multi-user` 服務。每次重建受管分頁時，HTTP 與 WebSocket 同時換用新的內部配對 token。中繼只轉送該站的 MCP socket，不解析握手。官方負責選擇唯一 session，或在無法判斷時拒絕派送。配對 token 僅供內部路由，勿公開上游連接埠。
+- 手動部署預設 `explicit`。中繼在支援的版本取得已確認的 `sessionId`。舊版 2.18 使用 token 配對。協作流量照常連回 Penpot。
 
-## 儲存與恢復
+## 排程與資源
 
-`execute_code` 在同一次腳本派送內檢查檔案／頁面，不增加暖路徑 RPC；匯出另行檢查。頁面 handles 透過 Plugin 切頁並沿用編輯器。腳本若自行導航，下次目標不符的腳本會在執行前被拒絕。
+以正規化後的檔案 ID 選取佇列，同檔跨頁與不同憑證共用一條佇列。每組憑證及檔案有獨立的編輯器、handle 與外掛暫存。切換憑證前先確認儲存。預設最多兩個獨立瀏覽器。直接讀取共用同檔佇列，不會延長閒置期限或占用新的瀏覽器，每次請求均向 Penpot 重驗。詳見[讀取限制](browserless-reads.zh-TW.md)。
 
-2.20 Plugin 在工作區就緒且腳本成功時會等待 `waitForSave`。若沒有未完成或失敗的 `update-file`，Gateway 可直接回報 `_meta.saveState=confirmed`，包含 `deferred` 模式。腳本拋錯時只在原工作區執行固定的無修改檢查，觸發官方原生等待。僅舊版使用儲存指示穩定 750 ms 和請求狀態檢查。尚未確認時用 `flush_document`。
+只回收閒置的編輯器。預設閒置十分鐘回收，失敗時下個週期重試。若 Node 回報可用記憶體低於 512 MiB，啟動新編輯器前會先嘗試回收閒置資源，仍不足時可回傳 `MEMORY_PRESSURE`。瀏覽器數量無法限制個別檔案的記憶體。外掛回應後清除 inspector 參照，保留 MCP 日誌和外掛暫存，不強制執行 GC。詳見[效能](performance.zh-TW.md)。
 
-檔案在腳本執行中切換會收到 `EXECUTION_UNKNOWN`。若上游傳回回滾警告，即使是內部的身分查詢也會回報 `CHANGES_ROLLED_BACK`，並禁止舊 handles 繼續執行或確認儲存。
+每檔最多 32 個工作，全域 128 個。含開檔中的預留數，最多 128 個 handle。HTTP 本文上限 1 MiB，腳本上限 100,000 字元。只能取消還在等待的檔案編輯。指定版本的工作會等待前次儲存，準備正確頁面，在派送前比對快照。腳本內再次核對目標，匯出另作檢查。
 
-切頁、close 與回收會先確認儲存。儲存未確認時保留仍存活的編輯器；已遺失的編輯器則釋放資源，仍回報 `SAVE_UNCONFIRMED`。未確認工作遇到 browser／page 遺失或逾時，舊 handles 禁止執行與 flush；新 handle 可讀回，但不解除舊寫入的未知狀態。已派送的程式碼不自動重送，逾時會終止原瀏覽器，避免延遲修改。
+`scope:"management"` 會暫停接受新工作，等先前操作與儲存完成，執行已授權的腳本，結束後清除全部 handle 和快取。仍有檔案待復原時會拒絕管理操作。任意 JavaScript 必須由受信任的工具主動宣告範圍。排程器無法提供跨系統交易，也無法將 `penpotMgmt` 的權限限於一份檔案。
 
-初始化失敗會釋放不完整資源；閒置回收失敗會在下個週期重試。關機先完成已接受工作與儲存，再關閉傳輸；失敗時保留恢復入口，每 5 秒重試，Compose 最多等待 5 分鐘後強制停止。Handles 只存在於目前 Gateway process，重啟後失效。
+## 儲存與核對
 
-Adapter 在 Plugin 回傳後用 `Runtime.discardConsoleEntries` 清除 inspector 參照，保留 MCP 日誌與 Plugin storage，不強制 GC。量測方式見[效能摘要](performance.zh-TW.md)，恢復步驟見 [Agent 指引](agent-guide.zh-TW.md)。
+1. 派送前在 `.state/recovery` 建立私有紀錄。檔名取站點與文件 ID 的雜湊，內容只有隨機 ID、時間與原因。若剛寫入紀錄便中斷，即使腳本尚未執行，也會保守暫停。
+2. 在已就緒的 2.20 工作區，官方外掛即使在延後模式也會執行 `waitForSave`。成功回應且無未完成或失敗的儲存請求時可確認儲存。腳本拋錯時，在原編輯器核對身分後用無修改探測補上原生等待。原腳本仍回報失敗。只有 2.18 使用工具列狀態穩定判斷。
+3. 逾時會關閉原編輯器。回滾警告可能隨下次成功回應送達，包括內部探測。拒絕訊息缺少受影響 ID 時，可透過一次無修改探測收取詳細通知。原腳本不會自動重送。
+4. 執行結果未知、無法確認儲存或發生回滾時，該檔案跨重啟暫停編輯。讀取已儲存內容會附上 `recovery`。管理者透過私有 Unix socket 核對目前版本，確認時關閉舊編輯器並重驗快照。放棄仍滯留在分頁裡的未儲存修改須另行確認。詳見[管理說明](linux.zh-TW.md)。
+5. 維護前等待完成所有工作。收到關機訊號後，若儲存失敗會保留復原入口，每五秒重試。Compose 預設最多等待五分鐘後強制停止。重啟後請重新開檔。
+
+`/healthz` 檢查程序存活。須授權的 `gateway_status` 會顯示登入、清單讀取、上游、瀏覽器數、等待中工作與選填的檔案權限。未檢查與失敗分開顯示。連線與讀取時間只保存在記憶體，排除精靈的探測。
 
 ## 診斷紀錄
 
-每次操作在 stderr 輸出一行 JSON，stdio stdout 留給 MCP。`PENPOT_DIAGNOSTICS=false` 停用一般紀錄。Compose 使用 Docker `local` 輪替，單檔 10 MB、最多 3 檔；原生程序由主機管理輪替。紀錄不含 URL、文件／頁面 ID、handle、程式碼、結果內容、帳號或憑證。
+有診斷計時的操作會在 stderr 輸出 JSON，stdio stdout 留給 MCP。`PENPOT_DIAGNOSTICS=false` 停用一般紀錄。Compose 使用 Docker `local` 輪替，單檔 10 MB、最多 3 檔。原生程序由主機管理輪替。紀錄不含 URL、文件／頁面 ID、handle、程式碼、結果內容、帳號或憑證。
 
 | `event=request` 欄位 | 意義 |
 |---|---|
@@ -52,20 +59,14 @@ Adapter 在 Plugin 回傳後用 `Runtime.discardConsoleEntries` 清除 inspector
 | `workerWaitMs` | 等待瀏覽器容量或回收 |
 | `activationMs` | 初始化／切頁，扣除其內部上游、儲存與清理時間 |
 | `upstreamMs`, `upstreamCalls` | MCP 往返時間／次數，含序列化、網路、Plugin 執行與原生儲存 |
-| `backendMs`, `backendCalls`, `cacheRevalidations` | 後端 HTTP／解碼時間、請求數與驗證成功的 304 次數 |
+| `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | 後端 HTTP／解碼時間、請求數、解碼後的本文大小與驗證成功的 304 次數 |
 | `saveMs`, `cleanupMs` | 儲存確認與資源清理，不重複計算清理時間 |
 | `totalMs` | 包含排隊，不含前端 HTTP 傳輸或 Agent 思考時間 |
 | `responseContentBytes` | content 文字／base64 的 UTF-8 大小，不是完整傳輸大小 |
 | `connectionProbeRetries` | 唯讀連線探測次數，不是寫入重試 |
 
-各階段不重複計時。`BUSY` 在進佇列前記錄；HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分，只有非預期遺失才記錄 `editor_lost`。
+各階段不重複計時。`BUSY` 在進佇列前記錄。HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分，只有非預期遺失才記錄 `editor_lost`。
 
 即使停用一般紀錄，關機失敗仍輸出 `shutdown_failed`、`errorCode` 與 `retryMs`。`test:diagnostics` 用來量測紀錄開銷。
-
-## 授權與後續擴充
-
-登入只保存權限為 `0600` 的 Playwright storageState，不放入 Git、映像或日誌；尚未實作 SSO/MFA 自動更新。JavaScript 是同一帳號下的可信任程式碼，沒有多租戶隔離；viewer 連結不能透過 Gateway 取得編輯權限。
-
-`DesignAdapter` 封裝開檔、執行、儲存、匯出與回收，不暴露 Playwright 型別。`BackendReader` 使用符合站點範圍的 session cookies、固定 origin 的 HTTP 請求，每次讀取快取檔案都以含權限狀態的 ETag 重新驗證。Dashboard 清單每次重新查詢。最多快取四份序列化檔案／32 MiB，同時最多兩筆讀取；失敗時不回傳舊快取。[無瀏覽器讀取指南](browserless-reads.zh-TW.md) 說明資料與相容性邊界。支援多使用者還需要身分與 worker 對應、session 隔離及配額。
 
 升級時請核對官方 2.20.0 的[連線配對](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/PluginBridge.ts)、[原生儲存](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/plugin/src/task-handlers/ExecuteCodeTaskHandler.ts)與[回滾通知](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/RollbackNotices.ts)，再執行[整合驗收](testing.zh-TW.md)。
