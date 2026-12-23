@@ -6,3 +6,5 @@ dist
 .env*
 test-results
 *.log
+server-image.tar
+server-image.id

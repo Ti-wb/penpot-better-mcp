@@ -20,8 +20,8 @@ async function main() {
   const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics));
   let closeTransport: () => Promise<void>;
   let mcp: ReturnType<typeof createMcpServer> | undefined;
+  const policy = process.env.GATEWAY_ACCESS_FILE || (existsSync('.state/clients.json') ? '.state/clients.json' : undefined);
   if (process.argv.includes('--http')) {
-    const policy = process.env.GATEWAY_ACCESS_FILE;
     const token = policy ? await managedAccess(policy, config.baseUrl)
       : (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();
     const app = createHttpApp(gateway, token);
@@ -32,7 +32,7 @@ async function main() {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.once('listening', resolve); });
     console.error('Penpot Better MCP HTTP listener ready');
   } else {
-    if (process.env.GATEWAY_ACCESS_FILE) throw new Error('Use ./setup connect to share the HTTP service.');
+    if (policy) throw new Error('Use ./setup connect to share the HTTP service.');
     mcp = createMcpServer(gateway);
     const transport = new StdioServerTransport();
     closeTransport = () => mcp!.close();

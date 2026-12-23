@@ -31,6 +31,10 @@ Penpot Better MCP 在官方 Penpot MCP 之上，加入自動開檔與切檔、�
 
 預設最多保留兩個檔案的瀏覽器。較小的 VM，或以單一大型檔案為主時，可先設 `PENPOT_MAX_WORKERS=1`。調高可增加同時處理的檔案數，但不會讓同檔案的呼叫平行執行。預設閒置十分鐘後回收瀏覽器，需要時再自動開啟。
 
+## Linux Server 一鍵設定
+
+在專案或 Linux 發行包目錄執行 `./setup`，貼上工作區連結，完成登入與唯讀試用。詳見[安裝及維護](docs/linux.zh-TW.md)。下方手動方式保留給既有部署，預設具有編輯權。
+
 ## 使用 Docker 快速啟動
 
 需要 Docker Compose、Node.js 22+（初始化 token），以及對目標檔案有權限、可啟用 MCP 的 Penpot 帳號。登入工具支援在終端機輸入電子郵件與密碼。

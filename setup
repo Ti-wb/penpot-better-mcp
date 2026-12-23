@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+usage() {
+  cat <<'HELP'
+Penpot Better MCP • Linux
+  ./setup                      Set up or check a read-only installation
+  ./setup test [client]        Paste a workspace URL for a real, read-only MCP check
+  ./setup status [client]      Check login, reads and upstream without opening Chromium
+  ./setup connect [client]     Connect a stdio client to this shared gateway
+  ./setup clients              List clients and their permissions
+  ./setup add NAME             Add a read-only credential
+  ./setup export [client]      Save private loopback HTTP settings under .state/connections/
+  ./setup enable-edit [client] Enable official Penpot MCP after explicit consent
+  ./setup read-only [client]   Disable edits for a client
+  ./setup revoke NAME          Remove a client credential
+  ./setup login                Renew the same Penpot account
+  ./setup adopt                Migrate a manual installation, retaining its existing token
+  ./setup upgrade | rollback   Change server version with a graceful stop
+  ./setup stop | start         Stop or start this installation
+Default client name: default. New installations need Docker Compose and a terminal.
+HELP
+}
+fail() { printf 'Setup • %s\n' "$*" >&2; exit 1; }
+action=${1:-init}
+client=${2:-default}
+case "$action" in
+  help|-h|--help) usage; exit 0 ;;
+  init|test|connect|status|clients|export|enable-edit|read-only|login|adopt|upgrade|rollback|stop|start) ;;
+  add|revoke) [[ $# == 2 ]] || fail "Supply a client name. See ./setup help." ;;
+  *) usage >&2; exit 1 ;;
+esac
+[[ $# -le 2 && "$client" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$ ]] || fail "Use a short client name without spaces."
+docker compose version >/dev/null 2>&1 || fail "Install Docker with Compose first."
+docker info >/dev/null 2>&1 || fail "Docker is not running or your account lacks access."
+[[ ! -L .state && ! -L .env ]] || fail "Use a private installation directory, not a symlink for .env or .state."
+mkdir -p .state
+[[ -O .state && -w .state ]] || fail "Run setup as the owner of .state."
+chmod 700 .state
+if [[ "$action" != connect && "$action" != status && "$action" != test ]]; then
+  exec 9>.state/setup.lock
+  flock -n 9 || fail "Another setup command is in progress."
+fi
+# Compose reads private settings. Do not source .env as a shell script.
+if [[ ! -f .env ]] || ! grep -q '^LOCAL_UID=' .env; then export LOCAL_UID="$(id -u)"; fi
+if [[ ! -f .env ]] || ! grep -q '^LOCAL_GID=' .env; then export LOCAL_GID="$(id -g)"; fi
+export GATEWAY_ACCESS_FILE=/app/.state/clients.json
+compose() { docker compose -f compose.yaml "$@"; }
+admin() {
+  local args=()
+  if [[ ! -t 0 || ! -t 1 ]]; then args+=(-T); fi
+  compose run --rm --no-deps --pull never "${args[@]}" --entrypoint node auth dist/setup-cli.js "$@"
+}
+endpoint() { compose exec -T gateway node dist/connect.js "$@"; }
+image_id() { docker image inspect "$1" --format '{{.Id}}'; }
+pin() {
+  local id="$1"
+  [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Invalid image ID."
+  export GATEWAY_IMAGE="penpot-better-mcp:server-${id:7:20}"
+  if [[ $(image_id "$GATEWAY_IMAGE" 2>/dev/null || true) != "$id" ]]; then docker image tag "$id" "$GATEWAY_IMAGE"; fi
+}
+prepare_image() {
+  local id temp
+  if [[ -f server-image.id ]]; then
+    id=$(<server-image.id)
+    [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Invalid release manifest."
+    if ! docker image inspect "$id" >/dev/null 2>&1; then
+      echo "Loading the packaged gateway…"
+      docker image load -i server-image.tar
+    fi
+    [[ $(image_id "$id") == "$id" ]] || fail "Gateway image does not match the release."
+  elif [[ -f Dockerfile ]]; then
+    echo "Building from this checkout…"
+    temp=$(mktemp .state/build.XXXXXX)
+    docker build --provenance=false --iidfile "$temp" .
+    id=$(<"$temp")
+    unlink "$temp"
+  else fail "Missing server-image.id or Dockerfile. Extract the entire release."; fi
+  pin "$id"
+  printf '%s\n' "$id" >.state/candidate-image
+}
+activate() {
+  local id
+  id=$(<.state/candidate-image)
+  if [[ -f .state/image && $(<.state/image) != "$id" ]]; then cp .state/image .state/previous-image; fi
+  mv .state/candidate-image .state/image
+}
+if [[ -f .state/image ]]; then pin "$(<.state/image)"
+elif [[ "$action" == init || "$action" == adopt || "$action" == login ]]; then prepare_image; activate
+else fail "Run ./setup first."; fi
+
+if [[ ! -f .env ]]; then
+  [[ -t 0 && "$action" == init ]] || fail "Start with ./setup in your interactive terminal."
+  if [[ -f .state/first-read ]]; then unlink .state/first-read; fi
+  printf 'Penpot site or workspace URL [https://design.penpot.app]: '
+  read -r link
+  site=$(printf '%s' "${link:-https://design.penpot.app}" | docker run --pull never --network none --rm -i \
+    -u "$(id -u):$(id -g)" -v "$PWD/.state:/app/.state" --entrypoint node "$GATEWAY_IMAGE" dist/setup-cli.js site)
+  printf 'Sign in to %s? [y/N] ' "$site"
+  read -r answer
+  [[ "$answer" =~ ^[Yy]$ ]] || fail "Cancelled. No login attempted."
+  port=${GATEWAY_PORT:-4545}
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || fail "Choose GATEWAY_PORT from 1 through 65535."
+  (
+    set -o noclobber
+    printf 'COMPOSE_PROJECT_NAME=pbm-%s-%s\nPENPOT_BASE_URL=%s\nGATEWAY_PORT=%s\nGATEWAY_HTTP_URL=http://127.0.0.1:%s/mcp\nLOCAL_UID=%s\nLOCAL_GID=%s\nGATEWAY_ACCESS_FILE=/app/.state/clients.json\n' \
+      "$(id -u)" "$RANDOM" "$site" "$port" "$port" "$(id -u)" "$(id -g)" >.env
+  )
+fi
+# Never replace a similarly named deployment in another directory.
+for container in $(compose ps -aq gateway upstream); do
+  owner=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container")
+  [[ "$owner" == "$(pwd -P)" ]] || fail "A different installation owns this Compose project. Use a unique COMPOSE_PROJECT_NAME."
+done
+
+start_server() {
+  if [[ -f .state/edit-enabled ]]; then compose up -d --wait upstream || echo 'Official MCP unavailable. Saved reads can still work.' >&2; fi
+  compose up -d --no-deps --no-build --pull never --wait --wait-timeout 60 gateway
+}
+case "$action" in
+  connect|status) endpoint "$action" "$client"; exit ;;
+  test)
+    printf 'Paste the workspace URL: ' >&2
+    read -r link
+    printf '%s' "$link" | endpoint test "$client"
+    exit ;;
+  clients|add|revoke|read-only|export) admin "$action" "$client"; exit ;;
+  enable-edit)
+    compose up -d --wait upstream
+    admin enable-edit "$client"
+    touch .state/edit-enabled
+    exit ;;
+  stop) compose stop gateway && compose stop upstream; exit ;;
+  start) start_server; exit ;;
+  upgrade|rollback)
+    [[ -f .state/clients.json ]] || fail "Run ./setup first."
+    if [[ "$action" == rollback ]]; then
+      [[ -f .state/previous-image ]] || fail "No previous image."
+      cp .state/previous-image .state/candidate-image
+      pin "$(<.state/candidate-image)"
+    else prepare_image; fi
+    if [[ $(<.state/image) == "$(<.state/candidate-image)" ]]; then echo 'Already up to date.'; exit 0; fi
+    compose stop gateway
+    if ! start_server; then
+      echo 'Upgrade failed. Restoring the previous gateway.' >&2
+      pin "$(<.state/image)"
+      start_server
+      exit 1
+    fi
+    activate ;;
+  init|adopt|login)
+    admin "$action"
+    if [[ "$action" == adopt ]]; then touch .state/edit-enabled; fi
+    if [[ "$action" == login || "$action" == adopt ]]; then compose stop gateway; fi
+    start_server ;;
+esac
+endpoint status "$client"
+if [[ -f .state/first-read ]]; then
+  endpoint test "$client" <.state/first-read
+  unlink .state/first-read
+fi
+printf 'Use this command in a trusted local MCP client (stdio):\n  %q connect %q\n' "$(pwd -P)/setup" "$client"
+printf 'Try asking it to list pages in a Penpot workspace URL. For HTTP settings run ./setup export.\n'

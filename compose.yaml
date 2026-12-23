@@ -9,7 +9,7 @@ services:
       PENPOT_MCP_LOG_LEVEL: error
     restart: unless-stopped
   gateway:
-    image: penpot-better-mcp:local
+    image: ${GATEWAY_IMAGE:-penpot-better-mcp:local}
     build: .
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     init: true
@@ -24,6 +24,7 @@ services:
       PENPOT_DIAGNOSTICS: ${PENPOT_DIAGNOSTICS:-true}
       PENPOT_IDLE_MS: ${PENPOT_IDLE_MS:-600000}
       PENPOT_MAX_WORKERS: ${PENPOT_MAX_WORKERS:-2}
+      GATEWAY_ACCESS_FILE: ${GATEWAY_ACCESS_FILE:-}
       GATEWAY_TOKEN_FILE: /app/.state/gateway-token
       HOST: 0.0.0.0
     volumes: ["./.state:/app/.state:ro"]
@@ -36,16 +37,19 @@ services:
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      start_interval: 1s
+      start_period: 15s
       interval: 15s
       timeout: 5s
       retries: 3
   auth:
-    image: penpot-better-mcp:local
+    image: ${GATEWAY_IMAGE:-penpot-better-mcp:local}
     profiles: [tools]
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     entrypoint: ["node", "dist/auth-cli.js"]
     environment:
       PENPOT_BASE_URL: ${PENPOT_BASE_URL:?Set PENPOT_BASE_URL in .env}
+      GATEWAY_HTTP_URL: ${GATEWAY_HTTP_URL:-http://127.0.0.1:${GATEWAY_PORT:-4545}/mcp}
     stdin_open: true
     tty: true
     volumes: ["./.state:/app/.state"]

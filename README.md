@@ -31,6 +31,10 @@ Allow RAM and CPU headroom for the files you open. Measure your own workload bef
 
 The default is two resident file browsers. For a smaller VM or mostly one large file, start with `PENPOT_MAX_WORKERS=1`. Raising it enables more parallel files but does not make calls within one file parallel. Idle browsers are reclaimed after ten minutes by default and reopened when needed.
 
+## Guided Linux server setup
+
+Run `./setup` in this checkout or a Linux bundle. Paste a workspace URL to sign in and try saved reads. See [installation and maintenance](docs/linux.md). The manual setup below retains editing access for existing deployments.
+
 ## Quick start with Docker
 
 Requires Docker Compose, Node.js 22+ for token initialization, and a Penpot account with access to the target files and permission to enable MCP. The login helper supports email/password login in your terminal.
