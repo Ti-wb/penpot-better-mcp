@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { loadConfig } from '../src/config.js';
+import { HeadlessAdapter } from '../src/headless-adapter.js';
+import { GatewayError } from '../src/errors.js';
+import { lostTask, normalizeUpstreamResult, persistenceError } from '../src/upstream-result.js';
+
+const text = (value: string): CallToolResult => ({content: [{ type: 'text', text: value }]});
+const failure = (reason: string) => text('Tool execution failed: ' + reason);
+const plugin = (message: string) => failure('PluginTaskError: Error handling task: ' + message);
+const notice = 'WARNING: CHANGES WERE ROLLED BACK. Since your previous Penpot tool call, the Penpot backend rejected some changes.\nShapes: example';
+
+test('classifies modern plugin errors and keeps user-returned text separate', () => {
+  for (const [result, code] of [
+    [plugin('Permission user:read is not granted'), 'PLUGIN_PERMISSION_DENIED'],
+    [plugin("Unexpected token ')'"), 'SCRIPT_SYNTAX_ERROR'],
+    [failure('PluginTaskError: Request denied, it did not run: this Penpot tab is already running another MCP request.'), 'BUSY'],
+    [failure('Error: Penpot session "example" is not connected for this user.'), 'PLUGIN_UNAVAILABLE'],
+    [failure('Error: The Penpot plugin tab appears to be suspended by the browser (no heartbeat for 40s).'), 'PLUGIN_UNAVAILABLE'],
+  ] as const) {
+    const normalized = normalizeUpstreamResult(result);
+    assert(normalized.isError);
+    const item = normalized.content[0];
+    assert(item.type === 'text');
+    assert.equal(JSON.parse(item.text).code, code);
+  }
+  for (const message of ['The plugin connection closed before the task finished.', 'MCP server is shutting down.',
+    'Plugin bridge is shutting down; task outcome may be unknown']) {
+    assert(lostTask(failure('Error: ' + message)));
+    assert(!lostTask(plugin(message)));
+  }
+  for (const message of ['Changes could not be saved', 'Changes could not be saved yet: saves are failing',
+    'Timed out waiting for changes to be saved (type: persistence, code: save-timeout)']) {
+    assert.equal(persistenceError(plugin(message))?.code, 'SAVE_UNCONFIRMED');
+  }
+  assert.equal(persistenceError(plugin('Changes were rolled back'))?.code, 'CHANGES_ROLLED_BACK');
+  assert(!persistenceError(text(JSON.stringify({ result: notice }))));
+});
+
+test('a rollback on an internal identity probe surfaces once and invalidates every old handle', async () => {
+  const adapter = new HeadlessAdapter(loadConfig({}));
+  const target = {fileId: 'file', url: 'https://penpot.example'};
+  const alias = {...target};
+  const {file} = adapter['binding'](target);
+  adapter['binding'](alias);
+  let calls = 0;
+  adapter['editor'] = {file, page: { isClosed: () => false }} as any;
+  adapter['browser'] = {isConnected: () => true} as any;
+  adapter['client'] = {callTool: async () => {
+    calls++;
+    return {content: [...text(notice).content, ...text(JSON.stringify({result: {fileId: 'file', ready: true}})).content]};
+  }} as any;
+  await assert.rejects(adapter['matches'](target), e => e instanceof GatewayError &&
+    e.code === 'CHANGES_ROLLED_BACK' && e.outcomeUnknown && e.details?.notice === notice);
+  await assert.rejects(adapter.execute(alias,'return 1;'), {code:'SAVE_UNCONFIRMED'});
+  await assert.rejects(adapter.flush(target), {code:'SAVE_UNCONFIRMED'});
+  assert.equal(calls, 1);
+});
+
+test('a session-aware sidecar cannot silently dispatch without the managed session', async () => {
+  const adapter = new HeadlessAdapter(loadConfig({}));
+  const calls: unknown[] = [];
+  adapter['client'] = {callTool: async (request: unknown) => { calls.push(request); return text('ok'); }} as any;
+  adapter['sessionRequired'] = true;
+  await assert.rejects(adapter['call']('execute_code', {code: 'return 1;'}), {code:'PLUGIN_UNAVAILABLE'});
+  assert.equal(calls.length, 0);
+  adapter['session'] = { id: 'managed', socket: {} as any };
+  await adapter['call']('execute_code', { code: 'return 1;' });
+  await adapter['call']('export_shape', { shapeId: 'page' });
+  await adapter['call']('penpot_api_info', {type: 'Penpot'});
+  adapter['sessionRequired'] = false;
+  await adapter['call']('execute_code', {code: 'legacy'});
+  assert.deepEqual(calls, [
+    {name: 'execute_code', arguments: {code:'return 1;', sessionId:'managed'}},
+    {name: 'export_shape', arguments: {shapeId:'page', sessionId:'managed'}},
+    {name: 'penpot_api_info', arguments: {type:'Penpot'}},
+    {name: 'execute_code', arguments: {code:'legacy'}},
+  ]);
+});

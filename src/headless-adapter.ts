@@ -10,7 +10,7 @@ import type { DocumentTarget } from './document.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
-import { isUpstreamTaskTimeout, normalizeUpstreamResult } from './upstream-result.js';
+import { lostTask, normalizeUpstreamResult, persistenceError } from './upstream-result.js';
 
 interface FileState { epoch: number; handles: number; }
 interface Binding { file: FileState; epoch: number; }
@@ -34,6 +34,8 @@ export class HeadlessAdapter implements DesignAdapter {
   private context?: BrowserContext;
   private editor?: Editor;
   private client?: Client;
+  private sessionRequired = false;
+  private session?: { socket: WebSocket; id: string };
   private readonly bridgeToken = randomBytes(32).toString('hex');
   private readonly sockets = new Set<WebSocket>();
   private readonly files = new Map<string, FileState>();
@@ -93,7 +95,11 @@ export class HeadlessAdapter implements DesignAdapter {
     const url = new URL(this.config.upstreamHttp);
     url.searchParams.set('userToken', this.bridgeToken);
     const client = new Client({ name: 'penpot-better-mcp', version: '0.1.0' });
-    try { await client.connect(new StreamableHTTPClientTransport(url)); }
+    try {
+      await client.connect(new StreamableHTTPClientTransport(url));
+      const { tools } = await client.listTools(undefined, { timeout: this.config.timeoutMs });
+      this.sessionRequired = tools.some(t => t.name === 'execute_code' && t.inputSchema.properties?.sessionId);
+    }
     catch { await client.close().catch(() => {}); throw new GatewayError('UPSTREAM_UNAVAILABLE', 'The private official MCP sidecar is unavailable.'); }
     this.client = client;
     return client;
@@ -106,21 +112,31 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private async upstreamCall(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const client = await this.upstream();
+    if (this.sessionRequired && (name === 'execute_code' || name === 'export_shape')) {
+      if (!this.session) throw new GatewayError('PLUGIN_UNAVAILABLE', 'The managed session disconnected before dispatch. Reopen the document.');
+      args = { ...args, sessionId: this.session.id };
+    }
+    let result: CallToolResult;
     try {
-      const result = normalizeUpstreamResult(CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs })));
-      if (isUpstreamTaskTimeout(result)) throw new Error('Official plugin task timed out');
+      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs }));
+      if (lostTask(result)) throw new Error('Official plugin task outcome unknown');
       // The official plugin logs execution results to Chromium's console. Its
       // console cache retains returned object graphs even after GC (over 1 GiB
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
       await this.editor?.devtools?.send('Runtime.discardConsoleEntries').catch(() => {});
-      return result;
     }
     catch {
       // A timeout is not proof that an edit failed. Never retry dispatched code.
       await this.close(true);
       throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. Reopen and inspect the document before repeating an edit.', true);
     }
+    const failure = persistenceError(result);
+    if (failure) {
+      if (this.editor) this.editor.file.epoch++;
+      throw failure;
+    }
+    return normalizeUpstreamResult(result);
   }
 
   private async launch() {
@@ -156,7 +172,21 @@ export class HeadlessAdapter implements DesignAdapter {
       this.sockets.add(socket);
       const queue: (string | Buffer)[] = [];
       let queuedBytes = 0;
+      let sessionId: string | undefined;
+      let firstFrame = true;
       route.onMessage(message => {
+        // Penpot 2.20 starts with session metadata. Inspect only this small
+        // frame, never parse task responses (they can contain entire images).
+        if (firstFrame) {
+          firstFrame = false;
+          if (typeof message === 'string' && message.length <= 65536) {
+            try {
+              const init = JSON.parse(message);
+              const id = init?.session?.sessionId;
+              if (init?.type === 'initialize' && typeof id === 'string' && id.length > 0 && id.length <= 128) sessionId = id;
+            } catch { /* The sidecar validates the wire protocol. */ }
+          }
+        }
         if (socket.readyState === WebSocket.OPEN) socket.send(message);
         else if (socket.readyState === WebSocket.CONNECTING) {
           queuedBytes += Buffer.byteLength(message);
@@ -165,9 +195,22 @@ export class HeadlessAdapter implements DesignAdapter {
         }
       });
       socket.on('open', () => { for (const message of queue) socket.send(message); queue.length = 0; });
-      socket.on('message', (data, binary) => { try { route.send(binary ? Buffer.from(data as Buffer) : data.toString()); } catch { socket.close(); } });
+      socket.on('message', (data, binary) => {
+        try {
+          const message = binary ? Buffer.from(data as Buffer) : data.toString();
+          if (sessionId && typeof message === 'string' && message.length < 1024 && JSON.parse(message).type === 'initialized') {
+            if (this.sockets.has(socket)) this.session = { socket, id: sessionId };
+            sessionId = undefined;
+          }
+          route.send(message);
+        } catch { socket.close(); }
+      });
       socket.on('error', () => { void route.close({ code: 1011, reason: 'Private MCP relay unavailable' }).catch(() => {}); });
-      socket.on('close', () => { this.sockets.delete(socket); void route.close().catch(() => {}); });
+      socket.on('close', () => {
+        if (this.session?.socket === socket) this.session = undefined;
+        this.sockets.delete(socket);
+        void route.close().catch(() => {});
+      });
       route.onClose(() => socket.close());
     });
   }
@@ -198,6 +241,7 @@ export class HeadlessAdapter implements DesignAdapter {
       // relay sockets before opening another plugin with this routing token.
       for (const socket of this.sockets) socket.terminate();
       this.sockets.clear();
+      this.session = undefined;
     }
     try {
       const page = await this.context!.newPage();
@@ -266,16 +310,20 @@ export class HeadlessAdapter implements DesignAdapter {
       }
       await new Promise(r => setTimeout(r, 300));
     } while (Date.now() < until);
+    if (this.sessionRequired && !this.session) throw new GatewayError('PLUGIN_UNAVAILABLE',
+      'No plugin session was established. Check MCP integration and match PENPOT_MCP_IMAGE to the site plugin version.');
     throw new GatewayError('CONTEXT_MISMATCH', 'The plugin did not confirm the requested file and page. No edit was dispatched.');
   }
 
   private async matches(target: DocumentTarget) {
-    const result = await this.call('execute_code', { code: 'return {fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id};' });
+    await this.upstream();
+    if (this.sessionRequired && !this.session) return false;
+    const result = await this.call('execute_code', { code: 'return {fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id, ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready"};' });
     if (result.isError) return false;
     try {
       const text = result.content.find(c => c.type === 'text');
       const data = text?.type === 'text' ? JSON.parse(text.text).result : undefined;
-      return data?.fileId === target.fileId && (!target.pageId || data.pageId === target.pageId);
+      return data?.ready && data.fileId === target.fileId && (!target.pageId || data.pageId === target.pageId);
     } catch { return false; }
   }
 
@@ -313,7 +361,12 @@ export class HeadlessAdapter implements DesignAdapter {
 
   async open(target: DocumentTarget) {
     await this.activate(target);
-    const result = await this.call('execute_code', { code: 'return {version: penpot.version, fileId: penpot.currentFile.id, fileName: penpot.currentFile.name, pageId: penpot.currentPage.id, pages: penpotUtils.getPages()};' });
+    const result = await this.checkedCall(target, `return {
+      version: penpot.version, fileId: penpot.currentFile.id, fileName: penpot.currentFile.name,
+      pageId: penpot.currentPage.id, pages: penpotUtils.getPages(),
+      capabilities: { management: typeof penpotMgmt!=="undefined" && !!penpotMgmt,
+        waitForSave: typeof penpot.waitForSave==="function", features: penpot.currentFile.features ?? null }
+    };`);
     const binding = this.binding(target);
     return binding.epoch === binding.file.epoch ? result : { ...result, _meta: { ...result._meta, saveState: 'unknown' } };
   }
@@ -321,7 +374,7 @@ export class HeadlessAdapter implements DesignAdapter {
   private async checkedCall(target: DocumentTarget, code: string, checkPage = true) {
     const marker = randomUUID();
     const expected = { fileId: target.fileId, pageId: checkPage ? target.pageId ?? null : null };
-    const guard = `if(penpot.currentFile?.id!==${JSON.stringify(target.fileId)}${checkPage && target.pageId ? ` || penpot.currentPage?.id!==${JSON.stringify(target.pageId)}` : ''}) return {gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}};`;
+    const guard = `if((typeof penpotMgmt!=="undefined" && penpotMgmt && penpotMgmt.workspace.status!=="ready") || penpot.currentFile?.id!==${JSON.stringify(target.fileId)}${checkPage && target.pageId ? ` || penpot.currentPage?.id!==${JSON.stringify(target.pageId)}` : ''}) return {gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}};`;
     const result = await this.call('execute_code', { code: `${guard}\nreturn await (async()=>{\n${code}\n})();` });
     // Only decode the failure marker. Large successful reads keep the same
     // upstream shape and avoid an additional JSON parse or RPC.
@@ -426,6 +479,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const context = this.context; this.context = undefined;
     const browser = this.browser; this.browser = undefined;
     const client = this.client; this.client = undefined;
+    this.session = undefined;
     await context?.close().catch(() => {});
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();

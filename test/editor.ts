@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { DocumentWorker } from '../src/document-worker.js';
@@ -13,6 +15,29 @@ const checks: string[] = [];
 const check = (name: string) => { checks.push(name); console.log('PASS', name); };
 const value = (result: CallToolResult) => data(result).result;
 
+async function sessions() {
+  const adapter = new HeadlessAdapter(config);
+  const target = parseDocument(targets.files[0].url, targets.base);
+  const url = new URL(config.upstreamWs);
+  url.searchParams.set('userToken', adapter['bridgeToken']);
+  const other = new WebSocket(url);
+  try {
+    await once(other, 'open', {signal: AbortSignal.timeout(5000)});
+    const initialized = once(other, 'message', {signal: AbortSignal.timeout(5000)});
+    other.send(JSON.stringify({type:'initialize', session:{sessionId:randomUUID(), fileId:null, fileName:null, workspaceState:'none'}}));
+    assert.equal(JSON.parse(String((await initialized)[0])).type, 'initialized');
+    const opened = value(await adapter.open(target));
+    assert.equal(opened.fileId, target.fileId);
+    assert.equal(opened.capabilities.management, true);
+    assert.equal(opened.capabilities.waitForSave, true);
+    assert(Array.isArray(opened.capabilities.features));
+    assert.equal(value(await adapter.execute(target, 'return penpotMgmt.workspace.fileId;')), target.fileId);
+    const svg = await adapter.exportShape(target, {shapeId:'page',format:'svg'});
+    assert(svg.content.some(item => item.type === 'text' && item.text.includes('<svg')));
+    check('execution and export select the managed workspace even with another session on the same token');
+  } finally { other.terminate(); await adapter.close(); }
+}
+
 async function batch() {
   const adapter=new HeadlessAdapter(config), marker="__editor_"+randomUUID();
   const alternate=new URL(targets.files[0].url);alternate.search=alternate.hash.split('?')[1];alternate.hash='';alternate.searchParams.set('screen','workspace');
@@ -24,18 +49,15 @@ async function batch() {
   try {
     await adapter.open(a);
     check('alternate query URL opens the released hash-router editor');
-    const denied = await adapter.execute(a,'return penpot.activeUsers.length;','deferred');
-    assert(denied.isError, 'Permission availability changed: update the deployment guidance after review.');
-    const error = body(denied);
-    assert.equal(error.code,'PLUGIN_PERMISSION_DENIED'); assert.equal(error.permission,'user:read'); assert.equal(error.partialEditsPossible,true);
-    check('runtime user:read denial returns a structured plugin permission error');
+    assert.equal(value(await adapter.execute(a,'return !!penpot.currentUser;','deferred')),true);
+    check('the integrated 2.20 plugin grants user:read');
     const syntax = await adapter.execute(a,'return );','deferred'); assert(syntax.isError);
     assert.equal(body(syntax).code,'SCRIPT_SYNTAX_ERROR');
     check('invalid JavaScript returns a distinct syntax classification');
     const readback = await adapter.execute(a,'return penpot.currentFile.id;','deferred'); assert(!readback.isError);
     assert.equal(data(readback).result,a.fileId);
     await adapter.flush(a);
-    check('normal document reads and flush remain available after both failures');
+    check('normal document reads and flush remain available after a syntax error');
 
     const logged=await adapter.execute(a,'storage.batchAcceptance=42;console.log("preserve-mcp-user-log");return true;','deferred');
     assert(JSON.stringify(logged.content).includes('preserve-mcp-user-log'));
@@ -181,5 +203,5 @@ async function pages() {
 }
 
 let status = 'failed';
-try { await batch(); await pages(); status = 'passed'; }
+try { await sessions(); await batch(); await pages(); status = 'passed'; }
 finally { await writeReport('editor.json', { at: new Date().toISOString(), site: targets.base, status, checks }); }

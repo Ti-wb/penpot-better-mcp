@@ -25,7 +25,7 @@ function resultError(result: ReturnType<typeof toolResult>): string | undefined 
   if (typeof first === 'string' && first.length < 4096) {
     try {
       const { code } = JSON.parse(first);
-      if (['DOCUMENT_CONTEXT_CHANGED', 'PLUGIN_PERMISSION_DENIED', 'SCRIPT_SYNTAX_ERROR'].includes(code)) return code;
+      if (['DOCUMENT_CONTEXT_CHANGED', 'PLUGIN_PERMISSION_DENIED', 'SCRIPT_SYNTAX_ERROR', 'PLUGIN_UNAVAILABLE', 'BUSY'].includes(code)) return code;
     } catch { /* Plain upstream errors have no structured code. */ }
   }
   return 'UPSTREAM_TOOL_ERROR';
