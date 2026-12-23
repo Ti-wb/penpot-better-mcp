@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { request } from 'playwright';
@@ -31,8 +31,8 @@ async function initializeSite() {
   console.log(site);
 }
 
-async function login(site: string, policy?: Policy) {
-  const useExisting = existsSync(session) && action !== 'login';
+async function login(site: string, policy?: Policy, destination=session) {
+  const useExisting = existsSync(session) && action !== 'login' && action!=='switch-account';
   if (useExisting) {
     const api = await request.newContext({storageState:session});
     try {
@@ -51,7 +51,7 @@ async function login(site: string, policy?: Policy) {
     password = '';
     const identity = await profile(api,site);
     if (policy && policy.profileId !== identity.id) stop('Account changed. Original login kept. Install separately for this account.');
-    await saveSession(api,session);
+    await saveSession(api,destination);
     return identity;
   } finally { password = ''; await api.dispose(); }
 }
@@ -64,6 +64,30 @@ async function setup() {
   hint = 'Check the private .state/clients.json file (0600) and the configured site.';
   let policy = existsSync(access) ? await loadPolicy(access,site) : undefined;
   const save = () => privateFile(access, JSON.stringify(policy) + '\n');
+  const fingerprint=async(path:string)=>createHash('sha256').update(await readFile(path)).digest('hex');
+  if ((action==='login' && policy) || action==='switch-account') {
+    if (!policy) stop('Run ./setup first.');
+    const change=action==='switch-account';
+    console.log('Penpot site • '+site);
+    if (change) {
+      if(name==='default' || policy.clients.some(c=>c.name===name)) stop('Choose a new, unused client name for this account.');
+      console.log('Switching accounts will close all editors and revoke every existing client. The new client will start read-only.');
+      if (await ask('Type SWITCH to continue: ')!=='SWITCH') stop('No changes made.');
+    }
+    hint='Sign-in failed. The existing account was kept. Check the site and password.';
+    const candidate=dir+'next-session';
+    const identity=await login(site,change?undefined:policy,candidate);
+    if (change) {
+      if(identity.id===policy.profileId)stop('This is the same account. Use ./setup login.');
+      console.log('New account • '+clean(identity.email)+' • Read-only client • '+name);
+      if(await ask('Type APPLY to activate this account: ')!=='APPLY')stop('No changes made.');
+      policy={site,profileId:identity.id,clients:[{name,role:'read',token:secret()}]};
+    }
+    policy.sessionHash=await fingerprint(candidate);
+    await privateFile(dir+'next-clients',JSON.stringify(policy)+'\n');
+    console.log('Verified sign-in • '+clean(identity.email));
+    return;
+  }
   if (action === 'init' || action === 'login' || action === 'adopt') {
     console.log('Penpot site • ' + site);
     const legacy = !policy && existsSync(dir+'gateway-token');
@@ -74,7 +98,7 @@ async function setup() {
     if (!policy) {
       const token = legacy ? (await readFile(dir+'gateway-token','utf8')).trim() : secret();
       if (token.length < 32 || !/^[a-zA-Z0-9._~-]{32,256}$/.test(token)) stop('Unsupported existing credential. Keep the manual setup.');
-      policy = {site, profileId:identity.id,clients:[{name:'default',role:legacy ? 'edit' : 'read',token}]};
+      policy = {site, profileId:identity.id,sessionHash:await fingerprint(session),clients:[{name:'default',role:legacy ? 'edit' : 'read',token}]};
       await save();
     }
     console.log('Signed in • '+clean(identity.email));
@@ -82,6 +106,12 @@ async function setup() {
   }
   if (!policy) stop('Run ./setup first.');
   const selected = policy.clients.find(c=>c.name===name);
+  if (action==='resolve') {
+    const first=selected ?? policy.clients[0];
+    if (!first) stop('No clients. Run ./setup add default');
+    console.log(first.name);
+    return;
+  }
   if (action === 'clients') {
     for (const client of policy.clients) console.log(client.name + ' • ' + client.role);
     if (!policy.clients.length) console.log('No clients. Run ./setup add default');

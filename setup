@@ -8,6 +8,9 @@ Penpot Better MCP • Linux
   ./setup                      Set up or check a read-only installation
   ./setup test [client]        Paste a workspace URL for a real, read-only MCP check
   ./setup status [client]      Check login, reads and upstream without opening Chromium
+  ./setup browse [client]      Choose a team, project and file for a saved read
+  ./setup codex [client]       Preview and register a Linux Codex CLI connection
+  ./setup remove-codex [client] Remove an unchanged registration made by setup
   ./setup connect [client]     Connect a stdio client to this shared gateway
   ./setup clients              List clients and their permissions
   ./setup add NAME             Add a read-only credential
@@ -17,6 +20,7 @@ Penpot Better MCP • Linux
   ./setup revoke NAME          Remove a client credential
   ./setup recover              Review a saved file and resume editing after uncertainty
   ./setup login                Renew the same Penpot account
+  ./setup switch-account NAME Reauthorize a new account and revoke old clients
   ./setup adopt                Migrate a manual installation, retaining its existing token
   ./setup upgrade | rollback   Change server version with a graceful stop
   ./setup stop | start         Stop or start this installation
@@ -28,8 +32,8 @@ action=${1:-init}
 client=${2:-default}
 case "$action" in
   help|-h|--help) usage; exit 0 ;;
-  init|test|connect|status|clients|export|enable-edit|read-only|login|recover|adopt|upgrade|rollback|stop|start) ;;
-  add|revoke) [[ $# == 2 ]] || fail "Supply a client name. See ./setup help." ;;
+  init|test|browse|codex|remove-codex|connect|status|clients|export|enable-edit|read-only|login|recover|adopt|upgrade|rollback|stop|start) ;;
+  add|revoke|switch-account) [[ $# == 2 ]] || fail "Supply a client name. See ./setup help." ;;
   *) usage >&2; exit 1 ;;
 esac
 [[ $# -le 2 && "$client" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$ ]] || fail "Use a short client name without spaces."
@@ -105,6 +109,18 @@ if [[ ! -f .env ]]; then
   [[ "$answer" =~ ^[Yy]$ ]] || fail "Cancelled. No login attempted."
   port=${GATEWAY_PORT:-4545}
   [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || fail "Choose GATEWAY_PORT from 1 through 65535."
+  # Pick the next free local port on a fresh install. Preserve an explicit choice.
+  port=$(docker run --pull never --rm --network host -u "$(id -u):$(id -g)" --entrypoint node "$GATEWAY_IMAGE" -e '
+    const probe=port=>{
+      const server=require("node:net").createServer();
+      server.once("error",error=>{
+        if(error.code==="EADDRINUSE" && !process.argv[2] && port<4565)probe(port+1);
+        else {console.error("Port unavailable. Choose another with GATEWAY_PORT=4546 ./setup");process.exitCode=1;}
+      });
+      server.listen(port,"127.0.0.1",()=>{server.close();console.log(port);});
+    };
+    probe(Number(process.argv[1]));' "$port" "${GATEWAY_PORT:+explicit}")
+  printf 'Gateway will listen on 127.0.0.1 port %s\n' "$port"
   (
     set -o noclobber
     printf 'COMPOSE_PROJECT_NAME=pbm-%s-%s\nPENPOT_BASE_URL=%s\nGATEWAY_PORT=%s\nGATEWAY_HTTP_URL=http://127.0.0.1:%s/mcp\nLOCAL_UID=%s\nLOCAL_GID=%s\nGATEWAY_ACCESS_FILE=/app/.state/clients.json\nPENPOT_MCP_ROUTING=paired\n' \
@@ -136,7 +152,45 @@ start_server() {
   if [[ -f .state/edit-enabled ]]; then compose up -d --wait upstream || echo 'Official MCP unavailable. Saved reads can still work.' >&2; fi
   compose up -d --no-deps --no-build --pull never --wait --wait-timeout 60 gateway
 }
+manage_codex() {
+  command -v codex >/dev/null || fail "Install the Codex CLI or use the stdio command shown by ./setup."
+  local name="penpot-better-$client" home="${CODEX_HOME:-$HOME/.codex}" marker=".state/codex-$client" current backup
+  current=$(codex mcp get "$name" --json 2>/dev/null | sha256sum) || current=''
+  if [[ "$action" == remove-codex ]]; then
+    [[ -f "$marker" && -n "$current" && "$current" == "$(<"$marker")" ]] || fail "This registration is absent or was edited. No change made."
+    printf 'Remove %s from Codex? [y/N] ' "$name"
+  else
+    if [[ -n "$current" ]]; then
+      if [[ -f "$marker" && "$current" == "$(<"$marker")" ]]; then echo "Already registered • $name"; return; fi
+      fail "This Codex name is in use. Add a client with another name."
+    fi
+    endpoint status "$client"
+    printf 'Add %s to Codex with command %q connect %q? [y/N] ' "$name" "$(pwd -P)/setup" "$client"
+  fi
+  read -r answer
+  [[ "$answer" =~ ^[Yy]$ ]] || { echo 'Codex unchanged.'; return; }
+  if [[ -f "$home/config.toml" ]]; then
+    backup=$(mktemp "$home/config.toml.before-penpot.XXXXXXXX")
+    cat "$home/config.toml" >"$backup"
+    printf 'Private backup • %s\n' "$backup"
+  fi
+  if [[ "$action" == remove-codex ]]; then
+    codex mcp remove "$name"
+    unlink "$marker"
+  else
+    codex mcp add "$name" -- "$(pwd -P)/setup" connect "$client"
+    codex mcp get "$name" --json | sha256sum >"$marker"
+  fi
+}
+# Resolve only administrative checks. A stdio client must never fall back to a different credential.
+if [[ $# -lt 2 && -f .state/clients.json ]]; then
+  case "$action" in
+    init|upgrade|rollback|login|status|test|browse) client=$(admin resolve default </dev/null) ;;
+  esac
+fi
 case "$action" in
+  codex|remove-codex) manage_codex; exit ;;
+  browse) compose exec gateway node dist/connect.js browse "$client"; exit ;;
   recover) compose exec gateway node dist/operator.js recover; exit ;;
   connect|status) endpoint "$action" "$client"; exit ;;
   test)
@@ -169,11 +223,50 @@ case "$action" in
       exit 1
     fi
     activate ;;
-  init|adopt|login)
+  login|switch-account)
+    if [[ ! -f .state/clients.json ]]; then
+      admin "$action" "$client"
+      start_server
+    else
+      trap 'for path in .state/next-session .state/next-clients; do if [[ -f "$path" ]]; then unlink "$path"; fi; done' EXIT
+      admin "$action" "$client"
+      [[ -s .state/next-session && -s .state/next-clients ]] || fail "Existing login kept. Check the installer version."
+      stop_gateway
+      if [[ "$action" == switch-account ]] && compgen -G '.state/recovery/*.json' >/dev/null; then
+        start_server
+        fail "Resolve paused files with ./setup recover before switching accounts."
+      fi
+      backup=$(mktemp -d .state/previous-login.XXXXXXXX)
+      cp .state/session.json .state/clients.json "$backup/"
+      mv .state/next-session .state/session.json
+      mv .state/next-clients .state/clients.json
+      if ! start_server || ! endpoint status "$client"; then
+        stop_gateway
+        cp "$backup"/{session,clients}.json .state/
+        start_server
+        fail "Could not verify new login. Restored previous login."
+      fi
+      if [[ "$action" == switch-account ]]; then
+        for old in .state/connections .state/gateway-token .state/edit-enabled .state/first-read; do
+          if [[ -e "$old" ]]; then mv "$old" "$backup/"; fi
+        done
+        compose stop upstream
+        printf 'Old credentials revoked. Private backup • %s\n' "$backup"
+      else
+        unlink "$backup/session.json"
+        unlink "$backup/clients.json"
+        rmdir "$backup"
+      fi
+    fi ;;
+  init|adopt)
+    if [[ "$action" == adopt ]]; then
+      backup=$(mktemp -d .state/manual-backup.XXXXXXXX)
+      cp .env .state/session.json .state/gateway-token "$backup/"
+      printf 'Private manual backup • %s\n' "$backup"
+    fi
     admin "$action"
-    if [[ "$action" == adopt ]]; then touch .state/edit-enabled; fi
-    if [[ "$action" == login || "$action" == adopt ]]; then stop_gateway; fi
-    start_server ;;
+    if [[ "$action" == adopt ]]; then stop_gateway; touch .state/edit-enabled; fi
+    if [[ -z "$(compose ps -q --status running gateway)" ]]; then start_server; fi ;;
 esac
 endpoint status "$client"
 if [[ -f .state/first-read ]]; then
@@ -181,4 +274,6 @@ if [[ -f .state/first-read ]]; then
   unlink .state/first-read
 fi
 printf 'Use this command in a trusted local MCP client (stdio):\n  %q connect %q\n' "$(pwd -P)/setup" "$client"
+if command -v codex >/dev/null; then printf 'Codex CLI detected. Run ./setup codex %q for guided registration.\n' "$client"; fi
+printf 'To choose a file without a URL run ./setup browse.\n'
 printf 'Try asking it to list pages in a Penpot workspace URL. For HTTP settings run ./setup export.\n'

@@ -47,6 +47,7 @@ try {
   const initial=snapshot();
   setup();
   assert(initial.every((value,i)=>value===snapshot()[i]),'Setup changed login, clients or environment');
+  assert.match(setup('status'),/waiting for connection/);
   setup('add','review');setup('export','review');
   assert.equal(statSync(local('.state/connections/review.json')).mode & 0o777,0o600);
   await client.connect(new StdioClientTransport({command:local('setup'),args:['connect','review']}));
@@ -56,6 +57,8 @@ try {
   assert.equal(result._meta?.recovery && (result._meta.recovery as any).reason,'EXECUTION_UNKNOWN');
   const denied=await client.callTool({name:'execute_code',arguments:{documentHandle:randomUUID(),code:'return 1;'}});
   assert(denied.isError);
+  assert.match(setup('status','review'),/last successful read/);
+  assert.match(setup('status'),/waiting for connection/);
   setup('revoke','review');
   await assert.rejects(client.listTools(undefined,{timeout:5000}),/Connection failed/);
   assert.match(setup('status'),/Browsers • 0/);

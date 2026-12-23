@@ -12,6 +12,7 @@ const credential = z.object({
 const policySchema = z.object({
   site: z.string(),
   profileId: z.string().uuid(),
+  sessionHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   clients: z.array(credential).max(128),
 });
 export type Policy = z.infer<typeof policySchema>;
@@ -37,10 +38,12 @@ export function authenticate(header: string, clients: Policy['clients']): Princi
 }
 
 /** Resolve on every request. Deleting a policy must never enable legacy access. */
-export async function managedAccess(path: string, site: string): Promise<Authorize> {
-  const {profileId} = await loadPolicy(path, site);
+export async function managedAccess(path: string, site: string, storageState?:string): Promise<Authorize> {
+  const {profileId,sessionHash} = await loadPolicy(path, site);
+  const matches=async()=>!sessionHash || (storageState && createHash('sha256').update(await readFile(storageState)).digest('hex')===sessionHash);
+  if (!await matches()) throw new Error('Sign in through ./setup login to update this installation.');
   return async header => {
     const policy = await loadPolicy(path, site);
-    if (policy.profileId === profileId) return authenticate(header, policy.clients);
+    if (policy.profileId === profileId && policy.sessionHash===sessionHash && await matches()) return authenticate(header, policy.clients);
   };
 }

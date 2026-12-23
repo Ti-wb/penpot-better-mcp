@@ -25,7 +25,7 @@ async function main() {
   let mcp: ReturnType<typeof createMcpServer> | undefined;
   const policy = process.env.GATEWAY_ACCESS_FILE || (existsSync('.state/clients.json') ? '.state/clients.json' : undefined);
   if (process.argv.includes('--http')) {
-    const token = policy ? await managedAccess(policy, config.baseUrl)
+    const token = policy ? await managedAccess(policy, config.baseUrl, config.storageState)
       : (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();
     const app = createHttpApp(gateway, token);
     const control=process.env.GATEWAY_CONTROL_SOCKET ? await startControl(gateway,process.env.GATEWAY_CONTROL_SOCKET) : undefined;
