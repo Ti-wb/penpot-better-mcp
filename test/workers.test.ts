@@ -1,3 +1,4 @@
+import {clientContext, currentClient} from '../src/access.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -280,4 +281,32 @@ test('version checks run inside the file queue after the previous save, includin
     await first;await assert.rejects(second,{code:'WRITE_CONFLICT',outcomeUnknown:false});
     assert.equal(writes,1);
   }finally{await g.shutdown();}
+});
+
+test('credential boundaries protect handles and queue cancellation, not concurrent writes to one file', {timeout:5000}, async()=>{
+  const log:string[]=[],started=gate(),release=gate();
+  const asA=<T>(fn:()=>T)=>clientContext.run('a',fn);
+  const asB=<T>(fn:()=>T)=>clientContext.run('b',fn);
+  const g=new Gateway(()=>{
+    const name=currentClient();
+    return {hasResources:true,open:async()=>ok,openPage:async()=>ok,flush:async()=>ok,
+      exportShape:async()=>ok,release(){},close:async()=>{},documentation:async()=>ok,
+      flushPending:async()=>{log.push(name+'-flush');},
+      execute:async(_,code)=>{log.push(name+'-'+code);if(code==='first'){started.resolve();await release.promise;}return ok;}};
+  },base);
+  try{
+    const a=(await asA(()=>g.open(url(1)))).documentHandle!,b=(await asB(()=>g.open(url(1)))).documentHandle!;
+    await assert.rejects(asA(()=>g.execute(b,'foreign')),{code:'UNKNOWN_DOCUMENT'});
+    const first=asA(()=>g.execute(a,'first','deferred',{queueId:id(1)}));
+    await started.promise;
+    const second=asB(()=>g.execute(b,'second','wait',{queueId:id(1)}));
+    assert.throws(()=>asA(()=>g.queued(a,id(1),true)),{code:'ALREADY_DISPATCHED'});
+    assert.equal(asB(()=>g.queued(b,id(1),false)).ahead,1);
+    const management=asA(()=>g.execute(a,'mgmt','wait',{scope:'management'}));
+    await assert.rejects(asB(()=>g.open(url(2))),{code:'BUSY'});
+    assert.deepEqual(log,['a-first']);
+    release.resolve();await Promise.all([first,second,management]);
+    assert.deepEqual(log,['a-first','a-flush','b-second','a-flush','b-flush','a-mgmt']);
+    await assert.rejects(asB(()=>g.inspect(b)),{code:'UNKNOWN_DOCUMENT'});
+  }finally{release.resolve();await g.shutdown();}
 });

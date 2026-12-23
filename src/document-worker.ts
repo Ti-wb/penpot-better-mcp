@@ -1,3 +1,4 @@
+import { currentClient } from './access.js';
 import { checkCancelled, FileQueue, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
 import type { SavedDocumentReader } from './backend-reader.js';
 import { randomUUID } from 'node:crypto';
@@ -18,7 +19,20 @@ export class DocumentWorker {
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader) {}
   get documentCount() { return this.documents.size; }
 
-  private async closeAdapter() { await this.adapter.close(); this.scheduler?.closed(); }
+  async retire() {
+    await this.adapter.close();
+    this.queue.saved(this);
+  }
+  private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
+
+  private async savePending() {
+    await this.adapter.flushPending();
+    this.queue.saved(this);
+  }
+  async drainEditor() {
+    if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending());
+    else await this.savePending();
+  }
 
   private serial<T>(operation: Operation, task: () => Promise<T>, job?: QueuedEdit): Promise<T> {
     if (this.stopping) return Promise.reject(new GatewayError('SHUTTING_DOWN', 'The worker is shutting down.'));
@@ -31,6 +45,7 @@ export class DocumentWorker {
     const result = this.queue.enqueue(async () => {
       try {
         if (job) checkCancelled(job);
+        await this.queue.switchTo(this);
         return await this.diagnostics.run(operation, queuedAt, queuedAhead,
           () => this.scheduler ? this.scheduler.run(operation, task) : task(), this.scheduler?.id);
       }
@@ -71,7 +86,7 @@ export class DocumentWorker {
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
   readSaved<T>(task: () => Promise<T>) {
-    return this.serial('read_document', async () => { await this.adapter.flushPending(); return task(); });
+    return this.serial('read_document', async () => { await this.savePending(); return task(); });
   }
   openPage(handle: string, pageId: string) {
     return this.serial('open_page', async () => {
@@ -86,14 +101,14 @@ export class DocumentWorker {
     });
   }
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
-    const job: QueuedEdit = {state:'waiting',id:options.queueId,signal:options.signal};
+    const job: QueuedEdit = {state:'waiting',owner:currentClient(),id:options.queueId,signal:options.signal};
     return this.serial('execute_code', async () => {
       const target = this.target(handle);
       checkCancelled(job);
       if (options.expectedSnapshotId === undefined) await this.adapter.prepareExecution?.(target);
       else {
         if (!this.reader) throw new GatewayError('READ_UNAVAILABLE','Cannot verify the saved version. No script ran.');
-        await this.adapter.flushPending();
+        await this.savePending();
         // Load the correct page before the final version check, even after eviction.
         await this.adapter.prepareExecution?.(target);
         try {
@@ -109,17 +124,24 @@ export class DocumentWorker {
       }
       checkCancelled(job);
       job.state='dispatched';
-      return this.adapter.execute(target,code,save);
+      const result=await this.adapter.execute(target,code,save);
+      if (save==='deferred' && result._meta?.saveState!=='confirmed') this.queue.defer(this,()=>this.drainEditor());
+      else this.queue.saved(this);
+      return result;
     },job);
   }
-  flush(handle: string) { return this.serial('flush_document', () => this.adapter.flush(this.target(handle))); }
+  flush(handle: string) { return this.serial('flush_document', async () => {
+    const result=await this.adapter.flush(this.target(handle));
+    if (!result.isError) this.queue.saved(this);
+    return result;
+  }); }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
   closeDocument(handle: string) {
     return this.serial('close_document', async () => {
       const target = this.target(handle), browserReleased = this.documents.size === 1;
       if (browserReleased) await this.closeAdapter();
-      else await this.adapter.flushPending();
+      else await this.savePending();
       this.adapter.release(target); this.documents.delete(handle);
       return { closed: true, browserReleased, remainingHandles: this.documents.size };
     });

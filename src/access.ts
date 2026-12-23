@@ -1,4 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { timingSafeEqual, createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 
@@ -14,7 +15,9 @@ const policySchema = z.object({
   clients: z.array(credential).max(128),
 });
 export type Policy = z.infer<typeof policySchema>;
-export type Principal = Pick<z.infer<typeof credential>, 'name' | 'role'>;
+export type Principal = Pick<z.infer<typeof credential>, 'name' | 'role'> & { key?:string };
+export const clientContext = new AsyncLocalStorage<string>();
+export const currentClient = () => clientContext.getStore() ?? 'local';
 export type Authorize = (header: string) => Promise<Principal | undefined>;
 
 export async function loadPolicy(path: string, site: string): Promise<Policy> {
@@ -29,7 +32,7 @@ export function authenticate(header: string, clients: Policy['clients']): Princi
   const input = Buffer.from(header);
   for (const { name, role, token } of clients) {
     const expected = Buffer.from('Bearer ' + token);
-    if (expected.length === input.length && timingSafeEqual(input, expected)) return {name, role};
+    if (expected.length === input.length && timingSafeEqual(input, expected)) return {name, role, key:createHash('sha256').update(token).digest('hex')};
   }
 }
 

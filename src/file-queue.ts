@@ -1,8 +1,10 @@
+import { currentClient } from './access.js';
 import { GatewayError } from './errors.js';
 
 export interface QueuedEdit {
   state: 'waiting' | 'dispatched' | 'cancelled';
   id?: string;
+  owner?: string;
   signal?: AbortSignal;
 }
 
@@ -15,6 +17,13 @@ export interface ExecuteOptions {
 
 /** Shared by every client editor of one file. Slots are acquired only at the front. */
 export class FileQueue {
+  private dirty?: {editor: object; flush:()=>Promise<void>};
+  defer(editor:object,flush:()=>Promise<void>) { this.dirty={editor,flush}; }
+  saved(editor:object) { if (this.dirty?.editor===editor) this.dirty=undefined; }
+  async switchTo(editor:object) {
+    if (this.dirty && this.dirty.editor!==editor) await this.dirty.flush();
+  }
+
   private tail: Promise<void> = Promise.resolve();
   private readonly jobs = new Set<QueuedEdit>();
   get size() { return this.jobs.size; }
@@ -22,7 +31,7 @@ export class FileQueue {
   status(queueId: string) {
     let ahead = 0;
     for (const job of this.jobs) {
-      if (job.id === queueId) return { state:job.state, ahead };
+      if (job.id === queueId && job.owner === currentClient()) return { state:job.state, ahead };
       if (job.state !== 'cancelled') ahead++;
     }
     return {state:'absent', ahead:0};
@@ -30,7 +39,7 @@ export class FileQueue {
 
   cancel(queueId: string) {
     for (const job of this.jobs) {
-      if (job.id !== queueId) continue;
+      if (job.id !== queueId || job.owner !== currentClient()) continue;
       if (job.state === 'dispatched') throw new GatewayError('ALREADY_DISPATCHED','The operation has started. Wait for its result. Do not resend it.');
       job.state = 'cancelled';
       return {cancelled:true};

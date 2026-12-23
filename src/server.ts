@@ -1,4 +1,4 @@
-import type { Principal } from './access.js';
+import { clientContext, type Principal } from './access.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -15,7 +15,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
       : gatewayInstructions,
   });
   const safe = <T>(fn: (args: T, signal: AbortSignal) => Promise<CallToolResult>) => async (args: T, extra:{signal:AbortSignal}) => {
-    try { return await fn(args, extra.signal); } catch (error) { return { ...json(publicError(error)), isError: true }; }
+    try { return await clientContext.run(principal.key ?? principal.name, () => fn(args, extra.signal)); } catch (error) { return { ...json(publicError(error)), isError: true }; }
   };
   const handle = { documentHandle: z.string().uuid() };
   if (gateway.list) server.registerTool('list_documents', {
@@ -45,9 +45,9 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     return { ...json(opened), ...(opened.result.isError ? { isError: true } : {}) };
   }));
   server.registerTool('execute_code', {
-    description: 'Run trusted Plugin JavaScript. penpotMgmt can change resources outside this file. Use expectedSnapshotId from read_document to reject stale plans before dispatch. Optional unique queueId enables waiting status/cancellation. Penpot 2.20 waits for native saving even with deferred. Never retry uncertain edits blindly.',
+    description: 'Run trusted Plugin JavaScript. penpotMgmt can change resources outside this file. Use expectedSnapshotId from read_document to reject stale plans before dispatch. Use scope=management for penpotMgmt mutations. They run exclusively and invalidate all handles. Optional unique queueId enables waiting status/cancellation. Penpot 2.20 waits for native saving even with deferred. Never retry uncertain edits blindly.',
     inputSchema: { ...handle, code:z.string().min(1).max(100_000), save:z.enum(['wait','deferred']).default('wait'),
-      expectedSnapshotId:readOptionsSchema.shape.snapshotId, queueId:z.string().uuid().optional() },
+      expectedSnapshotId:readOptionsSchema.shape.snapshotId, scope:z.enum(['file','management']).default('file'), queueId:z.string().uuid().optional() },
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false},
   }, safe(({documentHandle,code,save,...options},signal) => gateway.execute(documentHandle,code,save,{...options,signal})));
   if (gateway.queued) server.registerTool('queued_edit', {
@@ -59,7 +59,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     if(args.mode==='fill' && args.format!=='png')throw new GatewayError('INVALID_EXPORT','Image fill export supports PNG only.');
     return gateway.export(args.documentHandle, { shapeId: args.shapeId, format: args.format, mode: args.mode });
   }));
-  server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Keeps this file\'s editor while its other handles remain; closes only this file\'s browser when its last handle is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));
+  server.registerTool('close_document', { description: 'Confirm active pending saves and release this handle. Closes this client’s editor when its last handle for the file is released. Returns browserReleased, remainingFileHandles and global remainingHandles. Idle reclamation also closes the browser after saving.', inputSchema: handle }, safe(async args => json(await gateway.closeDocument(args.documentHandle))));
   server.registerTool('high_level_overview', { description: 'Read the upstream Penpot Plugin API overview with managed-browser instructions.', inputSchema: {}, annotations: { readOnlyHint: true } }, safe(async () => {
     const result = await gateway.documentation('high_level_overview', {});
     return { ...result, content: [

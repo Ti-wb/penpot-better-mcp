@@ -1,3 +1,4 @@
+import { currentClient } from './access.js';
 import { type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
@@ -13,9 +14,9 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
   queued?: (handle: string, queueId:string, cancel:boolean) => unknown;
   status?: (url?: string) => Promise<Record<string,unknown>>;
 };
-interface Entry { fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
+interface Entry { key:string; fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 
-/** One queue/adapter per file, sharing a bounded warm-browser pool. */
+/** One FIFO per file. Each authenticated client has its own editor and handles. */
 export class Gateway implements GatewayApi {
   private readonly workers = new Map<string, Entry>();
   private readonly handles = new Map<string, Entry>();
@@ -27,6 +28,7 @@ export class Gateway implements GatewayApi {
   private stopping = false;
   private drained?: () => void;
   private closing?: Promise<void>;
+  private maintenance?: Promise<unknown>;
   readonly list?: SavedDocumentReader['list'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
@@ -43,17 +45,23 @@ export class Gateway implements GatewayApi {
     if (this.adapters.has(adapter)) throw new Error('The adapter factory must return a distinct adapter for every worker');
     this.adapters.add(adapter); return adapter;
   }
+  private key(fileId:string) { return currentClient() + ':' + fileId; }
   private create(fileId: string): Entry {
     const adapter = this.adapter(fileId);
-    const entry = { fileId, adapter, pending: 0, worker: new DocumentWorker(adapter, this.baseUrl, this.idleMs, this.diagnostics,
-      this.pool.register(() => adapter.close(), () => adapter.hasResources), undefined, this.reader) };
-    this.workers.set(fileId, entry); return entry;
+    const key=this.key(fileId);
+    const shared = [...this.workers.values()].find(e=>e.fileId===fileId)?.worker.queue;
+    const slot=this.pool.register(()=>worker.retire(),()=>adapter.hasResources);
+    const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared,this.reader);
+    const entry = {key,fileId,adapter,pending:0,worker};
+    this.workers.set(key,entry);
+    return entry;
   }
   private reject<T>(operation: Operation, error: unknown): Promise<T> {
     return this.diagnostics.run(operation, performance.now(), this.pending, () => Promise.reject(error));
   }
   private async admit<T>(operation: Operation, task: () => Promise<T>): Promise<T> {
     if (this.stopping) return this.reject(operation, new GatewayError('SHUTTING_DOWN', 'The gateway is shutting down.'));
+    if (this.maintenance) return this.reject(operation,new GatewayError('BUSY','An exclusive management operation is in progress. No new work was accepted.'));
     if (this.pending >= 128) { this.diagnostics.busy(operation, this.pending); throw new GatewayError('BUSY', 'The gateway queue is full; retry later.'); }
     this.pending++;
     try { return await task(); }
@@ -73,14 +81,14 @@ export class Gateway implements GatewayApi {
   private disposeEmpty(entry: Entry) {
     if (entry.pending || entry.worker.documentCount || entry.disposing || this.stopping) return;
     entry.disposing = entry.worker.shutdown().then(() => {
-      if (this.workers.get(entry.fileId) === entry) this.workers.delete(entry.fileId);
+      if (this.workers.get(entry.key) === entry) this.workers.delete(entry.key);
     }).catch(() => {
       // Keep the adapter if it refuses to confirm saving. No forced eviction.
     }).finally(() => { entry.disposing = undefined; });
   }
   private target(handle: string) {
     const entry = this.handles.get(handle);
-    if (!entry) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle.');
+    if (!entry || this.key(entry.fileId)!==entry.key) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle.');
     return entry;
   }
   private async newHandle<T extends {documentHandle?: string}>(operation: Operation, task: () => Promise<T>) {
@@ -92,7 +100,7 @@ export class Gateway implements GatewayApi {
     let target;
     try { target = parseDocument(url, this.baseUrl); }
     catch (error) { return this.reject<Awaited<ReturnType<DocumentWorker['open']>>>('open_document', error); }
-    return this.newHandle('open_document', () => this.dispatch('open_document', () => this.workers.get(target.fileId) ?? this.create(target.fileId), async entry => {
+    return this.newHandle('open_document', () => this.dispatch('open_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId), async entry => {
       const result = await entry.worker.open(target.url);
       if (result.documentHandle) this.handles.set(result.documentHandle, entry);
       return result;
@@ -104,7 +112,7 @@ export class Gateway implements GatewayApi {
       target = parseDocument(url, this.baseUrl);
       if (!this.reader) throw new GatewayError('READ_UNAVAILABLE', 'The backend reader is not configured.');
     } catch (error) { return this.reject<Awaited<ReturnType<SavedDocumentReader['read']>>>('read_document', error); }
-    return this.dispatch('read_document', () => this.workers.get(target.fileId) ?? this.create(target.fileId),
+    return this.dispatch('read_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
       entry => entry.worker.readSaved(() => this.reader!.read(target, options)));
   }
   openPage(handle: string, pageId: string) {
@@ -116,6 +124,20 @@ export class Gateway implements GatewayApi {
   }
   inspect(handle: string) { return this.dispatch('inspect_document', () => this.target(handle), e => e.worker.inspect(handle)); }
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
+    if (options.scope==='management') return this.exclusive(async()=>{
+      const entry=this.target(handle);
+      const entries=[...this.workers.values()];
+      // Drain every prior save, even for files not named by the script.
+      for (const item of entries) {
+        await item.disposing;
+        if (this.workers.has(item.key)) await item.worker.drainEditor();
+      }
+      try { return await entry.worker.execute(handle, code, 'wait', options); }
+      finally {
+        this.reader?.clear();
+        await this.releaseEntries([...this.workers.values()]);
+      }
+    });
     return this.dispatch('execute_code', () => this.target(handle), e => e.worker.execute(handle, code, save, options));
   }
   queued(handle:string, queueId:string, cancel:boolean) {
@@ -127,7 +149,7 @@ export class Gateway implements GatewayApi {
   closeDocument(handle: string) {
     return this.dispatch('close_document', () => this.target(handle), async entry => {
       const result = await entry.worker.closeDocument(handle); this.handles.delete(handle);
-      return { ...result, remainingFileHandles: result.remainingHandles, remainingHandles: this.handles.size };
+      return { ...result, remainingFileHandles: [...this.handles.values()].filter(owner=>owner.fileId===entry.fileId).length, remainingHandles: this.handles.size };
     });
   }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) {
@@ -156,11 +178,31 @@ export class Gateway implements GatewayApi {
       const part = result.content[0];
       if (part.type === 'text') canEdit = JSON.parse(part.text).canEdit ?? 'unchecked';
     }) : 'unchecked';
-    const worker = file ? this.workers.get(file.fileId) : undefined;
+    const worker = file ? this.workers.get(this.key(file.fileId)) : undefined;
     return {login, read, upstream, editor: worker?.adapter.editorStatus ?? 'unchecked',
       fileRead: access, fileEdit: canEdit, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
         : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before editing.'} : {})};
+  }
+  private async exclusive<T>(task:()=>Promise<T>):Promise<T> {
+    if (this.stopping || this.maintenance) throw new GatewayError('BUSY','Wait for the active maintenance operation to finish.');
+    const operation = Promise.resolve().then(async()=>{
+      if (this.pending) await new Promise<void>(resolve=>{this.drained=resolve;});
+      return task();
+    });
+    this.maintenance=operation;
+    try { return await operation; } finally { this.maintenance=undefined; }
+  }
+  private async releaseEntries(entries:Entry[]) {
+    const results=await Promise.allSettled(entries.map(async entry=>{
+      await entry.disposing;
+      if (this.workers.get(entry.key)!==entry) return;
+      await entry.worker.shutdown();
+      for (const [handle,owner] of this.handles) if (owner===entry) this.handles.delete(handle);
+      this.workers.delete(entry.key);
+    }));
+    const failed=results.find(r=>r.status==='rejected');
+    if (failed?.status==='rejected') throw failed.reason;
   }
   shutdown(): Promise<void> {
     this.closing ??= this.shutdownWorkers().finally(() => { this.closing = undefined; });
@@ -168,20 +210,14 @@ export class Gateway implements GatewayApi {
   }
   private async shutdownWorkers() {
     this.stopping = true;
+    await this.maintenance?.catch(()=>{});
     if (this.pending) await new Promise<void>(resolve => { this.drained = resolve; });
-    const entries = [...this.workers.values()];
-    const results = await Promise.allSettled([
-      ...entries.map(async entry => { await entry.disposing; await entry.worker.shutdown(); }),
-      ...(this.docs ? [this.docs.shutdown()] : []),
+    const results=await Promise.allSettled([
+      this.releaseEntries([...this.workers.values()]),
+      this.docs?.shutdown().then(()=>{this.docs=undefined;}),
     ]);
-    entries.forEach((entry, index) => {
-      if (results[index].status !== 'fulfilled') return;
-      for (const [handle, owner] of this.handles) if (owner === entry) this.handles.delete(handle);
-      this.workers.delete(entry.fileId);
-    });
-    if (this.docs && results[entries.length].status === 'fulfilled') this.docs = undefined;
-    const failure = results.find(result => result.status === 'rejected');
-    if (failure?.status === 'rejected') { this.stopping = false; throw failure.reason; }
+    const failure=results.find(r=>r.status==='rejected');
+    if (failure?.status==='rejected') {this.stopping=false;throw failure.reason;}
     this.handles.clear(); this.workers.clear();
     this.reader?.clear();
   }
