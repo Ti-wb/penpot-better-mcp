@@ -38,7 +38,7 @@ async function backendScan(){
 }
 const browserCode=(offset:number)=>`return penpotUtils.findShapes(s=>s.id!=='00000000-0000-0000-0000-000000000000').sort((a,b)=>a.id.localeCompare(b.id)).slice(${offset},${offset+1000}).map(s=>({id:s.id,name:s.name,x:s.x,y:s.y,width:s.width,height:s.height}));`;
 async function browserScan(){const shapes=[];for(let i=0;i<totalPageShapes;i+=1000)shapes.push(...await execute(browserCode(i)));return shapes.filter(s=>s.name.startsWith(prefix));}
-function stats(times:number[]){const a=[...times].sort((a,b)=>a-b);return{n:a.length,p50Ms:+a[Math.ceil(a.length*.5)-1].toFixed(2),p95Ms:+a[Math.ceil(a.length*.95)-1].toFixed(2)};}
+function stats(times:number[]){const a=[...times].sort((a,b)=>a-b);return{n:a.length,p50Ms:+a[Math.ceil(a.length*.5)-1].toFixed(2),p95Ms:+a[Math.ceil(a.length*.95)-1].toFixed(2),maxMs:+a.at(-1)!.toFixed(2)};}
 async function memory(){
   let rss=0;
   for(const a of adapters){const browser=a['browser'];if(!browser)continue;const c=await browser.newBrowserCDPSession();
@@ -88,6 +88,51 @@ try {
   const pageSwitches=events.filter(e=>e.event==='page_selected').length;
   const empty=await tool('read_document',{url,view:'shapes',pageId:temporaryPage});assert.equal(empty.total,0);
   assert.equal(events.filter(e=>e.event==='page_selected').length,pageSwitches);check('other pages can be read without navigating the editor');
+  if (targets.base==='http://127.0.0.1:19001') {
+    const second=(await tool('open_page',{documentHandle:handle,pageId:temporaryPage})).documentHandle;
+    try {
+      const nested=(await tool('execute_code',{documentHandle:second,code:`
+        const board=penpot.createBoard();board.name="Test board";board.resize(1000,1200);
+        for(let i=0;i<40;i++){
+          const text=penpot.createText("Label "+i);text.y=i*26;board.appendChild(text);
+        }
+        return board.id;`})).result;
+      const subtree=await tool('read_document',{url,view:'subtree',pageId:temporaryPage,objectId:nested});
+      const snapshot=await tool('read_document',{url,view:'shapes',pageId:temporaryPage,fields:['id','name','content']});
+      assert.equal(snapshot.total,41);
+      for(const shape of snapshot.shapes) {
+        const actual=subtree.page.objects[shape.id];
+        assert.equal(actual.name,shape.name);
+        assert.deepEqual(actual.content,shape.content);
+      }
+    }finally{await tool('close_document',{documentHandle:second});}
+    const measurements:Record<string,number[]>={},bytes:Record<string,number[]>={};
+    const tasks=[
+      ['full', {view:'shapes',shapeIds:[first.id],fields,pageId}],
+      ['subtree',{view:'subtree',objectId:first.id,pageId}],
+      ['stats',{view:'stats'}],['tokens',{view:'tokens'}],['otherPage',{view:'page',pageId:temporaryPage}]
+    ] as const;
+    for(let round=0;round<=samples;round++)for(const [label,args] of round%2?[...tasks].reverse():tasks){
+      if(!round && label==='full')reader.clear();
+      const start=performance.now();
+      const value=await tool('read_document',{url,...args});
+      (measurements[label]??=[]).push(performance.now()-start);
+      (bytes[label]??=[]).push(events.findLast(e=>e.operation==='read_document'&&e.event==='request')!.backendBytes);
+      if(label==='full'){assert.deepEqual(value.shapes[0],first);continue;}
+      assert(!('snapshotId' in value));
+      if(label==='subtree'){
+        const shape=value.page.objects[first.id];
+        assert.deepEqual(Object.fromEntries(fields.map(k=>[k,shape[k]])),first);
+      }else if(label==='stats')assert.equal(value.stats.pageCount,snap.pages.length+1);
+      else if(label==='otherPage')assert.equal(value.page.id,temporaryPage);
+      else assert(Object.hasOwn(value,'tokens'));
+    }
+    report.metrics.selective=Object.fromEntries(tasks.map(([key])=>[key,{
+      coldMs:+measurements[key][0].toFixed(2),coldBytes:bytes[key][0],warm:stats(measurements[key].slice(1)),
+      warmBytes:bytes[key].slice(1).reduce((n,v)=>n+v,0)/samples,
+    }]));
+    check('official stats, DTCG, other page and subtree return saved data without write snapshots');
+  }
   await execute(`penpot.currentFile.pages.find(p=>p.id===${JSON.stringify(temporaryPage)}).remove();`);temporaryPage=undefined;await flush();
   // Close the editor and clear the small cache to measure a cold read of the large file.
   await tool('close_document',{documentHandle:handle});handle=undefined;reader.clear();

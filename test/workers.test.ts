@@ -1,3 +1,4 @@
+import { WorkerPool } from '../src/worker-pool.js';
 import {clientContext, currentClient} from '../src/access.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -309,4 +310,24 @@ test('credential boundaries protect handles and queue cancellation, not concurre
     assert.deepEqual(log,['a-first','a-flush','b-second','a-flush','b-flush','a-mgmt']);
     await assert.rejects(asB(()=>g.inspect(b)),{code:'UNKNOWN_DOCUMENT'});
   }finally{release.resolve();await g.shutdown();}
+});
+
+test('low memory reclaims idle editors before admitting a browser and still permits saved reads',async()=>{
+  let pressure=false,closed=0,opened=0;
+  const pool=new WorkerPool(3,new Diagnostics(),()=>pressure);
+  const a=pool.register(async()=>{closed++;pressure=false;},()=>true);
+  const b=pool.register(async()=>{throw new GatewayError('SAVE_UNCONFIRMED','unsaved',true);},()=>true);
+  const c=pool.register(async()=>{},()=>false);
+  const open=async()=>{opened++;};
+  await a.run('open_document',open);
+  pressure=true;
+  await b.run('open_document',open);
+  assert.equal(closed,1);assert.equal(opened,2);assert.equal(pool.residentCount,1);
+  pressure=true;
+  await assert.rejects(c.run('open_document',open),{code:'MEMORY_PRESSURE'});
+  assert.equal(opened,2);assert.equal(pool.residentCount,1);
+  await b.run('flush_document',async()=>true);
+  assert(await c.run('read_document',async()=>true));
+  await b.close(async()=>{});
+  await assert.rejects(c.run('open_document',open),{code:'MEMORY_PRESSURE'});
 });

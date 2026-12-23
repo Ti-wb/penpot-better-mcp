@@ -11,13 +11,20 @@ export interface WorkerScheduler {
 interface Slot { id: string; busy: boolean; used: number; close: () => Promise<void>; hasResources: () => boolean; closing?: Promise<void>; }
 interface Waiter { slot: Slot; resolve: () => void; reject: (error: unknown) => void; failed: Set<Slot>; }
 
+// Node reports process memory headroom, including supported container limits.
+// Probe only for cold admissions. This is a guardrail, not an allocation estimate.
+function lowMemory() {
+  const available=process.availableMemory();
+  return available < 512 * 1024 * 1024;
+}
+
 /** Bounds resident browsers, not logical handles. Busy workers are never evicted. */
 export class WorkerPool {
   private readonly resident = new Set<Slot>();
   private readonly waiters: Waiter[] = [];
   private pumping = false;
   private repump = false;
-  constructor(private readonly limit: number, private readonly diagnostics: Diagnostics) {
+  constructor(private readonly limit: number, private readonly diagnostics: Diagnostics, private readonly pressure = lowMemory) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 16) throw new Error('Worker limit must be an integer from 1 to 16');
   }
   get residentCount() { return this.resident.size; }
@@ -77,10 +84,12 @@ export class WorkerPool {
   private drain() {
     // Reclamation runs outside this pump: one slow save must not hold every
     // other file behind it when another slot becomes available.
+    if (!this.waiters.length) return;
+    const underPressure=this.pressure();
     for (let i = 0; i < this.waiters.length;) {
       const waiter = this.waiters[i], slot = waiter.slot;
       if (slot.closing || slot.busy) { i++; continue; }
-      if (this.resident.has(slot) || this.resident.size < this.limit) {
+      if (this.resident.has(slot) || (!underPressure && this.resident.size < this.limit)) {
         this.waiters.splice(i, 1); this.resident.add(slot); slot.busy = true; waiter.resolve();
       } else { i++; }
     }
@@ -95,11 +104,15 @@ export class WorkerPool {
     }
     for (let i = 0; i < this.waiters.length;) {
       const waiter = this.waiters[i];
-      if (waiter.slot.busy || waiter.slot.closing || this.resident.has(waiter.slot) || this.resident.size < this.limit
+      if (waiter.slot.busy || waiter.slot.closing || this.resident.has(waiter.slot) || (!underPressure && this.resident.size < this.limit)
         || [...this.resident].some(s => s.busy || s.closing || !waiter.failed.has(s))) {
         i++; continue;
       }
       this.waiters.splice(i, 1);
+      if (underPressure) {
+        waiter.reject(new GatewayError('MEMORY_PRESSURE','Insufficient memory to start an editor. Saved reads remain available. Close idle editors or free memory before retrying.'));
+        continue;
+      }
       waiter.reject(new GatewayError('WORKER_CAPACITY', 'Other files have unconfirmed saves and cannot be reclaimed. Flush or resolve those files before opening another one.'));
     }
   }
