@@ -7,7 +7,7 @@ import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol
 import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
 import { WebSocket } from 'ws';
 import type { Config } from './config.js';
-import type { DocumentTarget } from './document.js';
+import { targetPage, type DocumentTarget } from './document.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
@@ -38,7 +38,10 @@ export class HeadlessAdapter implements DesignAdapter {
   private client?: Client;
   private sessionRequired = false;
   private session?: { socket: WebSocket; id: string };
-  private readonly bridgeToken = randomBytes(32).toString('hex');
+  // Paired mode is only for a private official --multi-user sidecar. The
+  // server manages the sole session in each independently keyed tab.
+  private get explicit() { return this.sessionRequired && this.config.routing !== 'paired'; }
+  private bridgeToken = randomBytes(32).toString('hex');
   private readonly sockets = new Set<WebSocket>();
   private readonly files = new Map<string, FileState>();
   private readonly bindings = new WeakMap<DocumentTarget, Binding>();
@@ -130,7 +133,7 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private async upstreamCall(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const client = await this.upstream();
-    if (this.sessionRequired && (name === 'execute_code' || name === 'export_shape')) {
+    if (this.explicit && (name === 'execute_code' || name === 'export_shape')) {
       if (!this.session) throw new GatewayError('PLUGIN_UNAVAILABLE', 'The managed session disconnected before dispatch. Reopen the document.');
       args = { ...args, sessionId: this.session.id };
     }
@@ -191,7 +194,7 @@ export class HeadlessAdapter implements DesignAdapter {
       const queue: (string | Buffer)[] = [];
       let queuedBytes = 0;
       let sessionId: string | undefined;
-      let firstFrame = true;
+      let firstFrame = this.config.routing !== 'paired';
       route.onMessage(message => {
         // Penpot 2.20 starts with session metadata. Inspect only this small
         // frame, never parse task responses (they can contain entire images).
@@ -244,8 +247,9 @@ export class HeadlessAdapter implements DesignAdapter {
     const binding = this.binding(target);
     // execute_code checks identity inside the dispatched script, avoiding an
     // extra upstream round trip while still refusing edits in the wrong file.
+    if (verify && this.editor?.ready && !target.pageId && this.editor.target.fileId === target.fileId && await this.matches(target)) return;
     if (this.editor?.ready && this.editor.target.url === target.url &&
-      ((!verify && (!this.sessionRequired || this.session)) || await this.matches(target))) return;
+      ((!verify && (!this.explicit || this.session)) || await this.matches(target))) return;
     if (this.editor?.ready && this.editor.target.fileId === target.fileId && target.pageId && this.editor.target.url !== target.url) {
       const selected = await this.selectPage(this.editor.target, target);
       if (selected.isError) throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'Unable to select this handle\'s page. No user code ran. Use open_page to select the intended page explicitly.');
@@ -263,6 +267,13 @@ export class HeadlessAdapter implements DesignAdapter {
       this.session = undefined;
     }
     try {
+      if (this.config.routing === 'paired') {
+        // Retire both ends together. A late close or reconnect from the old
+        // page cannot take over the new page's HTTP requests.
+        await this.client?.close().catch(() => {});
+        this.client = undefined;
+        this.bridgeToken = randomBytes(32).toString('hex');
+      }
       const page = await this.context!.newPage();
       const editor: Editor = { target, file: binding.file, page, ready: false, nativeSave: false, lost: false, lostWrites: false,
         pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true };
@@ -331,14 +342,15 @@ export class HeadlessAdapter implements DesignAdapter {
       }
       await new Promise(r => setTimeout(r, 300));
     } while (Date.now() < until);
-    if (this.sessionRequired && !this.session) throw new GatewayError('PLUGIN_UNAVAILABLE',
+    if (this.explicit && !this.session) throw new GatewayError('PLUGIN_UNAVAILABLE',
       'No plugin session was established. Check MCP integration and match PENPOT_MCP_IMAGE to the site plugin version.');
     throw new GatewayError('CONTEXT_MISMATCH', 'The plugin did not confirm the requested file and page. No edit was dispatched.');
   }
 
   private async matches(target: DocumentTarget) {
     await this.upstream();
-    if (this.sessionRequired && !this.session) return false;
+    if (this.explicit && !this.session) return false;
+    if (this.config.routing === 'paired' && !this.sockets.size) return false;
     const result = await this.call('execute_code', { code: `return {
       fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id,
       ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready",
@@ -365,6 +377,20 @@ export class HeadlessAdapter implements DesignAdapter {
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Open a new handle and inspect saved data.', true);
     if (editor.lost || !editor.ready) return;
     if (!editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
+    if (editor.nativeSave) {
+      // A thrown script can have made edits before skipping the official
+      // handler's final await. Only a fresh successful, same-workspace
+      // no-op can supply that missing native save barrier.
+      const result = await this.checkedCall(editor.target, 'return true;');
+      this.observeLoss();
+      if (!result.isError && editor === this.editor && !editor.lost && !editor.needsSaveCheck &&
+          !editor.saves.size && !editor.saveFailed) return;
+      throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot did not confirm saving in the original editor. Inspect the saved version before editing.', true);
+    }
+    return this.confirmLegacySave(editor);
+  }
+
+  private async confirmLegacySave(editor: Editor) {
     // Penpot 2.18.x debounces its "pending" indicator by 200 ms. A single
     // saved-status lookup can therefore see the previous save and lose edits
     // when we close the page. Require a stable indicator beyond that debounce,
@@ -394,6 +420,13 @@ export class HeadlessAdapter implements DesignAdapter {
       capabilities: { management: typeof penpotMgmt!=="undefined" && !!penpotMgmt,
         waitForSave: typeof penpot.waitForSave==="function", features: penpot.currentFile.features ?? null }
     };`);
+    if (!result.isError && !target.pageId) {
+      // Bind an unqualified URL to the actual page, including after eviction.
+      const body = result.content.find(item => item.type === 'text');
+      const pageId = body?.type === 'text' && JSON.parse(body.text).result?.pageId;
+      if (!pageId) throw new GatewayError('CONTEXT_MISMATCH', 'The editor did not report an active page.');
+      Object.assign(target, targetPage(target, pageId));
+    }
     const binding = this.binding(target);
     return binding.epoch === binding.file.epoch ? result : { ...result, _meta: { ...result._meta, saveState: 'unknown' } };
   }
@@ -474,8 +507,23 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.assertCertain(target);
     await this.activate(target, false);
     this.assertCertain(target);
-    this.editor!.needsSaveCheck = true; this.editor!.pending = true;
+    const editor = this.editor!;
+    const previous = { pending:editor.pending, needsSaveCheck:editor.needsSaveCheck };
+    editor.needsSaveCheck = true; editor.pending = true;
     const result = await this.checkedCall(target, code);
+    if (result.isError) {
+      const content = result.content[0];
+      let rejection;
+      try { if (content?.type === 'text') rejection = JSON.parse(content.text); } catch { /* unstructured script failure */ }
+      if (rejection?.outcomeUnknown === false && ['PLUGIN_UNAVAILABLE','BUSY','DOCUMENT_CONTEXT_CHANGED'].includes(rejection.code)) {
+        Object.assign(editor, previous);
+        // The server refused before dispatch. Do not run a second call or
+        // attempt to correct ambiguity by choosing another session.
+        if (rejection.code === 'PLUGIN_UNAVAILABLE' && !editor.pending && !editor.saves.size && !editor.saveFailed)
+          await this.close(true);
+        return result;
+      }
+    }
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
     if (save === 'wait') await this.waitForSave();
     this.assertCertain(target);

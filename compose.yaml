@@ -19,6 +19,7 @@ services:
     environment:
       PENPOT_BASE_URL: ${PENPOT_BASE_URL:?Set PENPOT_BASE_URL in .env}
       PENPOT_STORAGE_STATE: /app/.state/session.json
+      PENPOT_MCP_ROUTING: ${PENPOT_MCP_ROUTING:-explicit}
       PENPOT_UPSTREAM_HTTP: http://upstream:4401/mcp
       PENPOT_UPSTREAM_WS: ws://upstream:4402
       PENPOT_DIAGNOSTICS: ${PENPOT_DIAGNOSTICS:-true}

@@ -16,7 +16,7 @@ const check = (name: string) => { checks.push(name); console.log('PASS', name); 
 const value = (result: CallToolResult) => data(result).result;
 
 async function sessions() {
-  const adapter = new HeadlessAdapter(config);
+  const adapter = new HeadlessAdapter({...config,routing:"explicit"});
   const target = parseDocument(targets.files[0].url, targets.base);
   const url = new URL(config.upstreamWs);
   url.searchParams.set('userToken', adapter['bridgeToken']);
@@ -36,6 +36,39 @@ async function sessions() {
     assert(svg.content.some(item => item.type === 'text' && item.text.includes('<svg')));
     check('execution and export select the managed workspace even with another session on the same token');
   } finally { other.terminate(); await adapter.close(); }
+}
+
+async function pairedSessions() {
+  const adapter = new HeadlessAdapter({...config, routing:'paired'});
+  const target = parseDocument(targets.files[0].url, targets.base);
+  let other: WebSocket | undefined;
+  try {
+    const opened = value(await adapter.open(target));
+    assert.equal(opened.pageId,target.pageId);
+    assert.equal(adapter['session'],undefined);
+    assert.equal(value(await adapter.execute(target,'return penpot.currentFile.id;')),target.fileId);
+    const svg = await adapter.exportShape(target,{shapeId:'page',format:'svg'});
+    assert(svg.content.some(item=>item.type==='text' && item.text.includes('<svg')));
+    const oldToken = adapter['bridgeToken'];
+    const url = new URL(config.upstreamWs);
+    url.searchParams.set('userToken',oldToken);
+    other = new WebSocket(url);
+    await once(other, 'open', {signal:AbortSignal.timeout(5000)});
+    const ready = once(other,'message',{signal:AbortSignal.timeout(5000)});
+    other.send(JSON.stringify({type:'initialize',session:{sessionId:randomUUID(),fileId:target.fileId,fileName:'alias',workspaceState:'ready'}}));
+    assert.equal(JSON.parse(String((await ready)[0])).type,'initialized');
+    let tasks = 0;
+    other.on('message',m=>{ if(JSON.parse(String(m)).task) tasks++; });
+    const blocked = await adapter.execute(target,'throw Error("wrong session");');
+    assert(blocked.isError);assert.equal(body(blocked).code,'PLUGIN_UNAVAILABLE');
+    assert.equal(body(blocked).outcomeUnknown,false);
+    assert.equal(adapter.hasResources,false);
+    await adapter.open(target);
+    assert.notEqual(adapter['bridgeToken'],oldToken);
+    assert.equal(value(await adapter.execute(target,'return penpot.currentPage.id;')),opened.pageId);
+    assert.equal(tasks,0);
+    check('official sole-session dispatch and export, ambiguity rejection, fresh token on recovery with stale socket still open');
+  } finally { other?.terminate();await adapter.close(); }
 }
 
 async function batch() {
@@ -203,5 +236,5 @@ async function pages() {
 }
 
 let status = 'failed';
-try { await sessions(); await batch(); await pages(); status = 'passed'; }
+try { await sessions(); await pairedSessions(); await batch(); await pages(); status = 'passed'; }
 finally { await writeReport('editor.json', { at: new Date().toISOString(), site: targets.base, status, checks }); }

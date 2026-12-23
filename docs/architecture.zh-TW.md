@@ -23,14 +23,14 @@ flowchart LR
 
 - Worker 以正規化 file ID 索引；同檔不同頁面、team URL 或 UUID 大小寫共用佇列。每檔有獨立 adapter、browser、context、editor 與 MCP 路由 token。
 - 瀏覽器池預設容量為兩個，只在確認儲存後回收閒置 worker。接受中的操作上限為每檔 32、全域 128，handles 上限為 128，包含開檔中的預留額度。API 文件查詢、`list_documents` 和 `read_document` 都不配置瀏覽器。`read_document` 沿用同檔佇列並確認先前寫入已儲存，不佔用新的瀏覽器名額。
-- Playwright 只改送指定站點的 `/mcp/ws`，協作連線與後端使用原有認證。每個 worker 以隨機 token 配對 HTTP 和 WebSocket。若工具支援 `sessionId`，Gateway 在 `initialize` 與 `initialized` 握手後才派送，執行與匯出都會指定該 session。2.18 使用原有的 token 配對。
+- Playwright 只改送指定站點基底路徑下的 `mcp/ws`，協作連線與後端使用原有認證。新安裝精靈針對已固定的官方 `--multi-user` 服務選擇 `PENPOT_MCP_ROUTING=paired`。每次建立編輯器都換新 token 配對 HTTP 和 WebSocket，官方選擇唯一 session，遇到多個候選就拒絕派送，Gateway 不解析握手也不重送。其他服務請用手動部署的預設值 `explicit`，在支援時指定握手確認的 `sessionId`。2.18 沿用 token 配對。
 - Sidecar token 用於連線配對，不代表使用者授權；其 ports 不對外公開。Gateway 的 bearer token 或 stdio process 代表同一可信任身分，handle 不提供額外授權邊界。
 
 ## 儲存與恢復
 
 `execute_code` 在同一次腳本派送內檢查檔案／頁面，不增加暖路徑 RPC；匯出另行檢查。頁面 handles 透過 Plugin 切頁並沿用編輯器。腳本若自行導航，下次目標不符的腳本會在執行前被拒絕。
 
-2.20 Plugin 在工作區就緒且腳本成功時會等待 `waitForSave`。若沒有未完成或失敗的 `update-file`，Gateway 可直接回報 `_meta.saveState=confirmed`，包含 `deferred` 模式。舊版及腳本錯誤等情況仍以儲存指示穩定 750 ms 和請求狀態檢查。尚未確認時用 `flush_document`。
+2.20 Plugin 在工作區就緒且腳本成功時會等待 `waitForSave`。若沒有未完成或失敗的 `update-file`，Gateway 可直接回報 `_meta.saveState=confirmed`，包含 `deferred` 模式。腳本拋錯時只在原工作區執行固定的無修改檢查，觸發官方原生等待。僅舊版使用儲存指示穩定 750 ms 和請求狀態檢查。尚未確認時用 `flush_document`。
 
 檔案在腳本執行中切換會收到 `EXECUTION_UNKNOWN`。若上游傳回回滾警告，即使是內部的身分查詢也會回報 `CHANGES_ROLLED_BACK`，並禁止舊 handles 繼續執行或確認儲存。
 

@@ -23,14 +23,14 @@ flowchart LR
 
 - Workers are keyed by normalized file ID. Pages, team URL variants, and UUID casing for one file share a queue. Each file has its own adapter, browser, context, editor, and MCP routing token.
 - The pool defaults to two browsers and reclaims only idle workers after confirming saves. There are at most 32 accepted operations per file, 128 globally, and 128 handles, including reservations during opening. API documentation, `list_documents` and `read_document` requests do not allocate a browser. Saved reads use the same file queue and flush pending writes; they do not consume a new browser slot.
-- Playwright relays only the site’s `/mcp/ws`. Collaboration and backend requests retain Penpot authentication. A random token pairs each worker’s HTTP and WebSocket connections. If the sidecar advertises `sessionId`, execution and export require the session acknowledged by the `initialize` / `initialized` handshake. The 2.18 path uses token pairing alone.
+- Playwright relays only the site’s `mcp/ws` under its configured base path. Collaboration and backend requests retain Penpot authentication. New guided installs select `PENPOT_MCP_ROUTING=paired` for the pinned private `--multi-user` sidecar. A fresh random HTTP/WebSocket token per editor lets the official server select its sole session. A second session causes refusal, with no replay. In this mode the relay does not parse handshake frames. Use `explicit` (the manual default) for other servers. It passes the acknowledged `sessionId` when supported. Legacy 2.18 uses token pairing alone.
 - Sidecar tokens pair connections; they do not authorize users. Sidecar ports remain private. A gateway's bearer token or stdio process represents one trusted identity; document handles do not add an authorization boundary.
 
 ## Saving and recovery
 
 `execute_code` checks file/page identity in the script dispatch, avoiding an extra warm-path RPC; exports check separately. Page handles switch through the Plugin and reuse the editor. If a script navigates away, the next mismatched script is rejected before execution.
 
-The 2.20 Plugin awaits `waitForSave` on successful scripts in a ready workspace. When no `update-file` request is unfinished or failed, the gateway can return `_meta.saveState=confirmed` immediately, even in `deferred` mode. Legacy plugins and thrown scripts retain the 750 ms stable indicator and network checks. Use `flush_document` for unconfirmed work.
+The 2.20 Plugin awaits `waitForSave` on successful scripts in a ready workspace. When no `update-file` request is unfinished or failed, the gateway can return `_meta.saveState=confirmed` immediately, even in `deferred` mode. After a thrown script a guarded no-op in the original workspace lets the official handler perform its native wait. Only legacy builds use the 750 ms stable UI indicator. Use `flush_document` for unconfirmed work.
 
 Leaving the file during a script triggers `EXECUTION_UNKNOWN`. Upstream rollback notices, including those on internal identity probes, surface as `CHANGES_ROLLED_BACK` and invalidate old handles for execution and save confirmation.
 

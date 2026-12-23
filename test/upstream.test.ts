@@ -95,3 +95,23 @@ test('only a clean native success clears the pending save barrier', async () => 
     assert.equal(adapter['editor']!.pending, scenario !== 'modern', scenario);
   }
 });
+
+test('native fallback after a thrown script only probes the original workspace and never polls the DOM',async()=>{
+  const target={fileId:'file',url:'https://penpot.example'};
+  const adapter=new HeadlessAdapter(loadConfig({PENPOT_MCP_ROUTING:'paired'}));
+  adapter['sessionRequired']=true;
+  const binding=adapter['binding'](target);
+  const calls:string[]=[];
+  adapter['browser']={isConnected:()=>true} as any;adapter['context']={} as any;
+  adapter['editor']={file:binding.file,target,ready:true,nativeSave:true,page:{isClosed:()=>false},saves:new Set()} as any;
+  adapter['client']={callTool:async ({arguments:args}:any)=>{
+    assert(!args.sessionId);
+    calls.push(args.code);
+    return calls.length===1?plugin('threw after edit'):text('{"result":true}');
+  }} as any;
+  const result=await adapter.execute(target,'throw Error("sentinel")');
+  assert(result.isError);
+  assert.equal(calls.length,2);
+  assert(!calls[1].includes('sentinel'));assert(calls[1].includes('penpot.currentFile'));
+  assert.equal(adapter['editor']!.pending,false);
+});
