@@ -1,23 +1,19 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Browser } from 'playwright';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { Diagnostics } from '../src/diagnostics.js';
 import { DocumentWorker } from '../src/document-worker.js';
-import { loadConfig } from '../src/config.js';
+import { loadFixture } from './support.js';
 import { parseDocument, targetPage } from '../src/document.js';
 
-const targets=JSON.parse(await readFile(process.env.E2E_TARGETS_FILE || '.state/latest-targets.json','utf8'));
-assert(targets.files.every((f:{name:string})=>f.name.startsWith('Headless acceptance ')));
+const { targets, config } = await loadFixture();
 const count=Number(process.env.RECLAIM_SHAPES || 3000), rounds=Number(process.env.RECLAIM_ROUNDS || 5);
 assert(Number.isInteger(count)&&count>=100&&count<=10000); assert(Number.isInteger(rounds)&&rounds>=3&&rounds<=10);
-process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve('.runtime/browsers');
 const events:Record<string,any>[]=[];
 const diagnostics=new Diagnostics(record=>events.push(record));
-const config=loadConfig({...process.env,PENPOT_BASE_URL:targets.base,PENPOT_STORAGE_STATE:process.env.PENPOT_STORAGE_STATE || '.state/latest-session.json'});
 const adapter=new HeadlessAdapter(config,diagnostics), gateway=new DocumentWorker(adapter,targets.base,1500,diagnostics);
 const prefix='__reclaim_'+randomUUID()+':';
 const select=`penpotUtils.findShapes(s=>s.name.startsWith(${JSON.stringify(prefix)}))`;

@@ -10,7 +10,7 @@ const localBase = 'http://127.0.0.1:19001';
 
 /** Explicit dedicated files only; fault injection must stay on the local fixture. */
 export async function loadFixture({ localOnly = false } = {}) {
-  const targets: Fixture = JSON.parse(await readFile(process.env.E2E_TARGETS_FILE || '.state/latest-targets.json', 'utf8'));
+  const targets: Fixture = JSON.parse(await readFile(process.env.E2E_TARGETS_FILE || '.state/fixture-220-targets.json', 'utf8'));
   if (localOnly) assert.equal(targets.base, localBase, 'Fault injection requires the disposable loopback fixture.');
   assert.equal(targets.files.length, 2);
   for (const file of targets.files) {
@@ -19,7 +19,7 @@ export async function loadFixture({ localOnly = false } = {}) {
   }
   process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve('.runtime/browsers');
   const config = loadConfig({ ...process.env, PENPOT_BASE_URL: targets.base,
-    PENPOT_STORAGE_STATE: process.env.PENPOT_STORAGE_STATE || (targets.base === localBase ? '.state/latest-session.json' : '.state/session.json') });
+    PENPOT_STORAGE_STATE: process.env.PENPOT_STORAGE_STATE || (targets.base === localBase ? '.state/fixture-220-session.json' : '.state/session.json') });
   return { targets, config };
 }
 

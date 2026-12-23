@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { Diagnostics } from '../src/diagnostics.js';
 import { DocumentWorker } from '../src/document-worker.js';
-import { loadConfig } from '../src/config.js';
+import { loadFixture } from './support.js';
 
-const targets = JSON.parse(await readFile(process.env.E2E_TARGETS_FILE || '.state/latest-targets.json', 'utf8'));
-assert(targets.files.every((file: {name: string}) => file.name.startsWith('Headless acceptance ')));
-process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve('.runtime/browsers');
+const { targets, config } = await loadFixture();
 await mkdir('test-results', {recursive:true});
 const output = createWriteStream('test-results/diagnostics.ndjson');
 const samples = { enabled: [] as number[], disabled: [] as number[] };
@@ -18,7 +15,6 @@ try {
   // ABBA order; separate cold starts, each followed by warm-up outside timing.
   for (const enabled of [false, true, true, false]) {
     const diagnostics = new Diagnostics(enabled ? record => { output.write(JSON.stringify(record) + '\n'); } : undefined);
-    const config = loadConfig({...process.env, PENPOT_BASE_URL: targets.base, PENPOT_STORAGE_STATE: process.env.PENPOT_STORAGE_STATE || '.state/latest-session.json'});
     const adapter = new HeadlessAdapter(config, diagnostics);
     const gateway = new DocumentWorker(adapter, targets.base, 600_000, diagnostics);
     try {

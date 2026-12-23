@@ -23,7 +23,7 @@ try {
   };
   const profile = await rpc('get-profile');
   await enableMcp(context, base);
-  await rpc('update-profile-props', { props: { mcpEnabled: true, onboardingViewed: true, releaseNotesViewed: '2.18.6', onboardingQuestionsAnswered: true } });
+  await rpc('update-profile-props', { props: { mcpEnabled: true, onboardingViewed: true, releaseNotesViewed: '2.20.0', onboardingQuestionsAnswered: true } });
   const name = 'Penpot Better MCP — disposable latest acceptance';
   const projects = await rpc('get-projects', { teamId: profile.defaultTeamId });
   const project = projects.find((p: {name: string}) => p.name === name) || await rpc('create-project', { teamId: profile.defaultTeamId, name });
@@ -34,7 +34,7 @@ try {
     files.push({ id: file.id, name: fileName, url: base + '/#/workspace?' + new URLSearchParams({ 'team-id': profile.defaultTeamId, 'file-id': file.id }) });
   }
   await mkdir('.state', { recursive: true, mode: 0o700 });
-  await saveSession(context,'.state/latest-session.json');
-  await writeFile('.state/latest-targets.json', JSON.stringify({ base, projectId: project.id, files },null,2), { mode: 0o600 });
+  await saveSession(context,'.state/fixture-220-session.json');
+  await writeFile('.state/fixture-220-targets.json', JSON.stringify({ base, projectId: project.id, files },null,2), { mode: 0o600 });
   console.log('Disposable fixture ready. No real Penpot account or files were used.');
 } finally { await browser.close(); }

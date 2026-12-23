@@ -24,7 +24,7 @@
 ```bash
 npm ci
 npm run browser:install
-docker compose -f compose.dev.yaml up -d
+docker compose --env-file .env.example -f compose.dev.yaml up -d
 docker compose -f test/compose.yaml --profile faults up -d
 # 首次執行：建立測試帳號、兩個檔案與本機 session。
 npm run fixture:setup
@@ -34,9 +34,9 @@ npm run test:faults
 npm run test:acceptance
 ```
 
-預設使用 `.state/latest-targets.json` 與 `.state/latest-session.json`。Editor／fault 測試要求站點為 `http://127.0.0.1:19001`。開發 sidecar 使用 14401／14402 ports，`faults` sidecar 使用 14411／14412；兩者均與正式 Gateway 的私有 sidecar 分開。
+預設使用 `.state/fixture-220-targets.json` 與 `.state/fixture-220-session.json`。Editor／fault 測試要求站點為 `http://127.0.0.1:19001`。開發 sidecar 使用 14401／14402 ports，`faults` sidecar 使用 14411／14412；兩者均與正式 Gateway 的私有 sidecar 分開。
 
-[測試 Compose](../test/compose.yaml) 以 digest 固定 Penpot 2.18.6。升級時請一起核對 frontend、backend、exporter 與 MCP 版本。Loopback fixture 的簡化認證與固定測試憑證僅供隔離測試。
+[測試 Compose](../test/compose.yaml) 以 digest 固定 Penpot 2.20.0。測試用 Compose 專案與登入檔依版本分開，保留既有 2.18 測試資料。升級時請一起核對 frontend、backend、exporter 與 MCP 版本。Loopback fixture 的簡化認證與固定測試憑證僅供隔離測試。
 
 ## 既有站點驗收
 
@@ -66,7 +66,7 @@ HTTP token 從 `.state/gateway-token` 讀取，不寫入紀錄。Manifest 格式
 測試會清理自己建立的圖形與頁面；同一組固定前綴 fixture 不可同時執行多輪負載測試。確認程序結束後，只停止測試服務：
 
 ```bash
-docker compose -f compose.dev.yaml down
+docker compose --env-file .env.example -f compose.dev.yaml down
 docker compose -f test/compose.yaml --profile faults down
 ```
 

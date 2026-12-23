@@ -24,7 +24,7 @@ Acceptance combines `e2e.ts` and `multi-client.ts`; fault tests also run `shutdo
 ```bash
 npm ci
 npm run browser:install
-docker compose -f compose.dev.yaml up -d
+docker compose --env-file .env.example -f compose.dev.yaml up -d
 docker compose -f test/compose.yaml --profile faults up -d
 # First run: create the test account, two files, and local session.
 npm run fixture:setup
@@ -34,9 +34,9 @@ npm run test:faults
 npm run test:acceptance
 ```
 
-Tests default to `.state/latest-targets.json` and `.state/latest-session.json`. Editor/fault tests require `http://127.0.0.1:19001`. The development sidecar uses ports 14401/14402; the `faults` sidecar uses 14411/14412. Both are separate from the production gateway's private sidecar.
+Tests default to `.state/fixture-220-targets.json` and `.state/fixture-220-session.json`. Editor/fault tests require `http://127.0.0.1:19001`. The development sidecar uses ports 14401/14402; the `faults` sidecar uses 14411/14412. Both are separate from the production gateway's private sidecar.
 
-[Test Compose](../test/compose.yaml) pins Penpot 2.18.6 by digest. When upgrading, check frontend, backend, exporter, and MCP versions together. The loopback fixture's simplified authentication and fixed test credentials are for isolated tests only.
+[Test Compose](../test/compose.yaml) pins Penpot 2.20.0 by digest. The versioned Compose project and fixture files leave 2.18 test data untouched. When upgrading, check frontend, backend, exporter, and MCP versions together. The loopback fixture's simplified authentication and fixed test credentials are for isolated tests only.
 
 ## Existing installations
 
@@ -66,7 +66,7 @@ Reports stay in ignored `test-results/`. Keep deployment-specific results local;
 Tests remove their own shapes and pages. Do not run overlapping load tests against the same fixed-prefix fixture. Once test processes finish, stop only the test services:
 
 ```bash
-docker compose -f compose.dev.yaml down
+docker compose --env-file .env.example -f compose.dev.yaml down
 docker compose -f test/compose.yaml --profile faults down
 ```
 
