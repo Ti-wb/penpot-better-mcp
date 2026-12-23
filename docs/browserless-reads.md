@@ -4,6 +4,12 @@
 
 `read_document` reads saved design data over HTTP without Chromium, the plugin, or the official MCP sidecar. It reuses the local login session; no new configuration or token is required. Editing, rendering, and arbitrary Plugin JavaScript still use the existing browser path. This MVP reduces runtime resources; the supplied image still includes Chromium.
 
+## Find a document
+
+Skip discovery if you already have a workspace URL. Otherwise call `list_documents({})` for teams, `list_documents({teamId})` for projects and `list_documents({teamId, projectId})` for files. Results include `kind`, `items`, `total` and `nextOffset`. Pass a file's `url` to `read_document` or `open_document`.
+
+Each call fetches one current list under the signed-in account, skips deleted entries and sorts by ID. Pages default to 100 items and allow up to 200. Pass `offset: nextOffset` until `nextOffset` is `null`. Lists have no cache or cross-page snapshot. Listing never opens an editor or waits for file edits.
+
 ## Use
 
 Call the tool directly with a workspace URL, without `open_document`:

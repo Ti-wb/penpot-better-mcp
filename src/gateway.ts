@@ -4,10 +4,11 @@ import { parseDocument } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 import { WorkerPool } from './worker-pool.js';
-import type { ReadOptions, SavedDocumentReader } from './backend-reader.js';
+import type { ListOptions, ReadOptions, SavedDocumentReader } from './backend-reader.js';
 
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
+  list?: SavedDocumentReader['list'];
 };
 interface Entry { fileId: string; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 
@@ -23,10 +24,16 @@ export class Gateway implements GatewayApi {
   private stopping = false;
   private drained?: () => void;
   private closing?: Promise<void>;
+  readonly list?: SavedDocumentReader['list'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
     private readonly reader?: SavedDocumentReader) {
     this.pool = new WorkerPool(maxWorkers, diagnostics);
+    const list = reader?.list?.bind(reader);
+    if (list) {
+      this.list = (options: ListOptions = {}) => this.admit('list_documents', () =>
+        this.diagnostics.run('list_documents', performance.now(), 0, () => list(options)));
+    }
   }
   private adapter(fileId?: string) {
     const adapter = this.createAdapter(fileId);

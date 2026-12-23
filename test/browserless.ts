@@ -48,6 +48,18 @@ async function memory(){
 try {
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`),{requestInit:{headers:{Authorization:'Bearer '+bearer}}}));
   assert((await client.listTools()).tools.some(t=>t.name==='read_document'));
+  if (targets.base === 'http://127.0.0.1:19001') {
+    const teamId=new URLSearchParams(url.split('?')[1]).get('team-id');
+    const teams=await tool('list_documents',{});
+    assert(teams.items.some((t:{id:string})=>t.id===teamId));
+    const projects=await tool('list_documents',{teamId});
+    const project=projects.items.find((p:{name:string})=>p.name==='Penpot Better MCP — disposable latest acceptance');
+    assert(project);
+    const files=await tool('list_documents',{teamId,projectId:project.id});
+    for(const file of targets.files)assert(files.items.some((item:{url:string})=>item.url===file.url));
+    assert.equal(starts(),0);
+    check('team and project discovery yields both editor links without opening Chromium');
+  }
   const initial=await tool('read_document',{url});assert.equal(starts(),0);assert.equal(initial.source,'backend');pageId=initial.pages[0].id;
   totalPageShapes=initial.pages[0].shapeCount+count;report.pageShapes=totalPageShapes;
   assert(events.filter(e=>e.operation==='read_document').every(e=>e.upstreamCalls===0));

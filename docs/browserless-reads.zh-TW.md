@@ -4,6 +4,12 @@
 
 `read_document` 直接透過 HTTP 取得已儲存設計資料，不啟動 Chromium、Plugin 或官方 MCP sidecar。沿用本機登入 session，不需要新增設定或 token。編輯、渲染與任意 Plugin JavaScript 維持現有瀏覽器流程。MVP 降低執行時資源，現有映像仍包含 Chromium。
 
+## 找到檔案
+
+已有 workspace URL 可直接跳到讀取步驟。需要連結時，依序呼叫 `list_documents({})`、`list_documents({teamId})`、`list_documents({teamId, projectId})`，從團隊、專案找到檔案。結果提供 `kind`、`items`、`total` 與 `nextOffset`。檔案的 `url` 可交給 `read_document` 或 `open_document`。
+
+每次查詢以登入帳號向後端取得一層清單，略過已刪除項目，依 ID 排序。每批預設 100 筆、上限 200 筆。分頁傳入 `offset: nextOffset`，直到 `nextOffset` 為 `null`。清單不快取，不保留跨批快照，也不會開啟編輯器或等待其他檔案的編輯。
+
 ## 使用方式
 
 直接傳入 workspace URL，不需先 `open_document`：

@@ -54,6 +54,51 @@ test('HTTP-only reads scope cookies, disable redirects, revalidate cached files 
   }finally{await f.close();}
 });
 
+test('dashboard discovery uses fresh scoped reads and returns only active names, IDs and same-site file links', async () => {
+  const teamId = id(0), projectId = id(3);
+  const calls: string[] = [];
+  const f = await fixture(async (input, init) => {
+    const command = new URL(String(input)).pathname.split('/').at(-1)!;
+    calls.push(command);
+    assert.equal(init?.redirect, 'error');
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('cookie'), 'auth-token=synthetic-session');
+    assert(!headers.has('if-none-match'));
+    const params = JSON.parse(String(init?.body));
+    const item = {id:teamId, name:'Fixture', permissions:{owner:true}, url:'https://evil.example'};
+    if (command === 'get-teams') {
+      assert.deepEqual(params, {});
+      return Response.json([item]);
+    }
+    if (command === 'get-projects') {
+      assert.deepEqual(params, {teamId});
+      return Response.json([{...item, teamId, id:projectId}, {...item, teamId, deletedAt:'yesterday'}]);
+    }
+    assert.deepEqual(params, {projectId});
+    if (calls.length === 6) return new Response('sensitive', {status:403});
+    return Response.json([2,1].map(i=>({...item, teamId, projectId, id:id(i)})));
+  });
+  const gateway = new Gateway(() => assert.fail('must not allocate a worker'),base,600000,f.diagnostics,1,f.reader);
+  try {
+    const list = gateway.list!;
+    await assert.rejects(list({projectId}),code('INVALID_LIST'));
+    await assert.rejects(list({limit:201}),code('INVALID_LIST'));
+    assert.deepEqual(data(await list()).items, [{id:teamId, name:'Fixture'}]);
+    assert.deepEqual(data(await list({teamId})).items, [{id:projectId, name:'Fixture'}]);
+    const first = data(await list({teamId,projectId,limit:1}));
+    assert.equal(first.total,2);
+    assert.equal(first.nextOffset,1);
+    assert.deepEqual(first.items,[{id:id(1),name:'Fixture',url:url()}]);
+    const second = data(await list({teamId,projectId,offset:first.nextOffset}));
+    assert.equal(second.nextOffset,null);
+    assert.equal(second.items[0].url,url(2));
+    await assert.rejects(list({teamId:id(7),projectId}), code('BACKEND_INCOMPATIBLE'));
+    await assert.rejects(list({teamId,projectId}),code('DOCUMENT_UNAVAILABLE'));
+    assert.deepEqual(calls,['get-teams','get-projects',...Array(4).fill('get-project-files')]);
+    assert(!JSON.stringify(f.records).includes('Fixture'));
+  } finally { await gateway.shutdown(); await f.close(); }
+});
+
 test('credential rotation, missing ETags, errors and the four-file LRU invalidate cached authorization',async()=>{
   const seen:{id:string;conditional:boolean}[]=[];let etag=true,fail=false;
   const f=await fixture(async(_input,init)=>{
