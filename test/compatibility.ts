@@ -19,16 +19,13 @@ const legacy = {
   mcp: '08292a1e3b6e0993a6eae8f6b6f5cdce6aa69023327511400b3dc8dd0f69c8fa',
 };
 const candidate = process.argv.includes('--candidate');
-const base = 'http://127.0.0.1:19002';
+const subpath = process.argv.includes('--subpath');
+const base = 'http://127.0.0.1:19002' + (subpath ? '/penpot' : '');
+const oldSite = !candidate && !subpath;
 const project = 'pbm-compat-' + randomUUID();
-const dir = await mkdtemp(resolve('.runtime/compat-'));
-const layout = join(dir, 'compose.yaml');
-const compose = (...args: string[]) =>
-  execFileSync('docker', ['compose', '--env-file', '.env.example', '-p', project, '-f', layout, ...args], {
-    stdio: 'inherit',
-  });
 let yaml = (await readFile('test/compose.yaml', 'utf8')).replaceAll('19001', '19002');
-for (const [name, digest] of Object.entries(legacy)) {
+if (subpath) yaml = yaml.replace('PENPOT_PUBLIC_URI: http://127.0.0.1:19002', 'PENPOT_PUBLIC_URI: ' + base + '/');
+for (const [name, digest] of Object.entries(oldSite || candidate ? legacy : {})) {
   const pin = candidate ? process.env['RC_' + name.toUpperCase() + '_DIGEST'] : digest;
   assert(pin && /^[0-9a-f]{64}$/.test(pin), 'Supply verified RC image digests before a candidate runtime test.');
   yaml = yaml.replaceAll(new RegExp('penpotapp/' + name + ':[^\\s]+', 'g'), 'penpotapp/' + name + '@sha256:' + pin);
@@ -44,7 +41,13 @@ yaml = yaml.replace(
       PENPOT_MCP_LOG_LEVEL: error
 `
 );
-if (!candidate) yaml = yaml.replace('disable-admin-console ', '');
+if (oldSite) yaml = yaml.replace('disable-admin-console ', '');
+const dir = await mkdtemp(resolve('.runtime/compat-'));
+const layout = join(dir, 'compose.yaml');
+const compose = (...args: string[]) =>
+  execFileSync('docker', ['compose', '--env-file', '.env.example', '-p', project, '-f', layout, ...args], {
+    stdio: 'inherit',
+  });
 await writeFile(layout, yaml);
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve('.runtime/browsers');
 const { request } = await import('playwright');
@@ -59,9 +62,16 @@ const config = loadConfig({
   PENPOT_STORAGE_STATE: join(dir, 'session.json'),
   PENPOT_UPSTREAM_HTTP: 'http://127.0.0.1:14421/mcp',
   PENPOT_UPSTREAM_WS: 'ws://127.0.0.1:14422',
-  PENPOT_MCP_ROUTING: candidate ? 'paired' : 'explicit',
+  PENPOT_MCP_ROUTING: oldSite ? 'explicit' : 'paired',
 });
-const gateway = new Gateway(() => new HeadlessAdapter(config), base, 600000, undefined, 1, new BackendReader(config));
+const gateway = new Gateway(
+  () => new HeadlessAdapter(config),
+  config.baseUrl,
+  600000,
+  undefined,
+  1,
+  new BackendReader(config)
+);
 try {
   compose('up', '-d');
   let ready = false;
@@ -99,7 +109,7 @@ try {
       mcpEnabled: true,
       onboardingViewed: true,
       onboardingQuestionsAnswered: true,
-      releaseNotesViewed: candidate ? '2.20.1' : '2.18.6',
+      releaseNotesViewed: candidate ? '2.20.1' : oldSite ? '2.18.6' : '2.20.0',
     },
   });
   const teamId = user.defaultTeamId;

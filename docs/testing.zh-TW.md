@@ -1,74 +1,68 @@
 # 測試指南
 
-[English](testing.md) | **繁體中文** | [README](../README.zh-TW.md)
+[English](testing.md) · **繁體中文** · [首頁](../README.zh-TW.md)
 
-先跑快速檢查，再依改動選擇整合測試；負載測試另外選跑。測試只使用專用 `Headless acceptance …` 檔案，不操作正式設計；結果保存在未追蹤的 `test-results/`。
+在 Linux 準備 Node.js 22+、Docker Engine 與 Compose 外掛。各組測試依序執行，僅使用專用驗收檔案。報告與私有測試資料保留在 Git 忽略的 `test-results/` 與 `.state/`。
 
-## 測試指令
+## 隔離的 Penpot 2.20.0
 
-| 指令 | 覆蓋與執行時機 |
-|---|---|
-| `npm run check && npm test` | 型別與單元／HTTP 回歸；日常修改，不需 Penpot |
-| `npm run test:acceptance` | 建置、stdio／HTTP、PNG、持久化與四 client 同檔／跨檔；路由修改或發佈前 |
-| `npm run test:editor` | 多 session 路由、延遲儲存回應、跨檔導航、SVG／PNG fill、頁面與 Plugin 錯誤；adapter 修改或 Penpot 升級，限隔離 fixture |
-| `npm run test:faults` | 啟動／導航／認證、SDK／sidecar timeout、browser／page 遺失、容量與關機；生命週期修改，限隔離 fixture |
-| `npm run test:reads` | Dashboard 清單、無瀏覽器 HTTP、ETag 驗證、已儲存資料一致性、3,000 圖形對照與記憶體；後端讀取變更 |
-| `npm run test:load` | 每檔 3,000 圖形、直連／Proxy 比較、併發讀取、過載與連續掃描；效能修改 |
-| `npm run test:reclamation` | 單檔 3,000 圖形的連續讀寫、切頁、明確／閒置回收與程序資源；資源生命週期修改 |
-| `npm run test:diagnostics` | ABBA 紀錄開關對照，暖讀與 1 MiB 回覆；紀錄功能修改 |
-
-驗收由 `e2e.ts` 與 `multi-client.ts` 組成；故障測試另以獨立程序執行 `shutdown.ts`。Fixture 檢查、session 路徑與回報共用 [test/support.ts](../test/support.ts)。
-
-## 隔離環境
+在開發目錄執行，避免帶入自訂站點的環境變數。前兩個指令無須 Penpot 站點。等後端啟動後再建立測試資料。
 
 ```bash
 npm ci
+npm run check && npm test && npm run build
 npm run browser:install
 docker compose --env-file .env.example -f compose.dev.yaml up -d
-docker compose -f test/compose.yaml --profile faults up -d
-# 首次執行：建立測試帳號、兩個檔案與本機 session。
+docker compose --env-file .env.example -f test/compose.yaml --profile faults up -d
 npm run fixture:setup
-npm run check && npm test
+export PENPOT_MCP_ROUTING=paired
+npm run test:setup
 npm run test:editor
 npm run test:faults
 npm run test:acceptance
 npm run test:reads
 ```
 
-預設使用 `.state/fixture-220-targets.json` 與 `.state/fixture-220-session.json`。Editor／fault 測試要求站點為 `http://127.0.0.1:19001`。開發 sidecar 使用 14401／14402 ports，`faults` sidecar 使用 14411／14412；兩者均與正式 Gateway 的私有 sidecar 分開。
+[測試 Compose](../test/compose.yaml) 固定四個 Penpot 映像。測試站使用 loopback 連接埠 19001，開發 MCP 服務使用 14401 和 14402，逾時測試服務使用 14411 和 14412。固定帳密和簡化登入只適用於可拋棄的本機環境。[初始化腳本](../test/setup-fixture.ts)建立或沿用兩個專用檔案，寫入 `.state/fixture-220-targets.json` 並更新 `.state/fixture-220-session.json`。
 
-[測試 Compose](../test/compose.yaml) 以 digest 固定 Penpot 2.20.0。測試用 Compose 專案與登入檔依版本分開，保留既有 2.18 測試資料。升級時請一起核對 frontend、backend、exporter 與 MCP 版本。Loopback fixture 的簡化認證與固定測試憑證僅供隔離測試。
+| 指令 | 驗證範圍 |
+|---|---|
+| `npm run check && npm test` | 原始碼和測試的嚴格型別檢查、單元測試、HTTP 授權、登入檔、URL、排隊取消、資源限制及管理者復原 |
+| `npm run test:setup` | 暫時安裝、重跑設定、單一服務鎖、共享 stdio、私有設定匯出、官方服務離線、真實試讀、撤權、定位中斷的文件與升級回退 |
+| `npm run test:acceptance` | 建置、stdio、PNG、四組 client 共用憑證、跨檔並行、獨立憑證隔離、派送前版本衝突與排他管理 |
+| `npm run test:editor` | 多 session、舊連線晚到、原生儲存等待、拒絕、導航、頁面和 PNG／SVG。模擬後端拒絕回應以驗證真實外掛的回滾通知 |
+| `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
+| `npm run test:reads` | 團隊與專案清單、條件讀取、3,000 圖形同欄位比較、第二頁、局部讀取與寫後可見性 |
+| `npm run test:research` | [臨時團隊實驗](write-research.zh-TW.md)，驗證團隊搜尋、撤權、文字修改、過期版本、協作與還原歷史版本。限本機測試站 |
+| `npm run test:isolation` | Linux 獨立及共用 Chromium 的記憶體與中斷範圍 |
+| `npm run test:load`、`npm run test:reclamation`、`npm run test:diagnostics` | [效能](performance.zh-TW.md)、超載、持久化、主動與閒置回收、紀錄開銷 |
 
-## 既有站點驗收
+## 發行前驗證
 
-參考 [.env.example](../.env.example)，在私人 `.env` 設定 `E2E_TARGETS_FILE` 與 `PENPOT_STORAGE_STATE`。Manifest 須包含兩個專用檔案，storageState 須具備該站點的存取權限：
+- `npm run test:official` 需要網路。確認 [2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) 和 [2.20.1-RC2](https://github.com/penpot/penpot/releases/tag/2.20.1-RC2) 的六個 MCP 檔案相同，以及四項讀取指令存在。原始碼比對無法證明執行期相容。
+- 用 `npm run test:legacy` 測試 2.18.6。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開與匯出 PNG。結束時只移除該次測試的 volumes。
+- `npm run test:candidate` 需要已核對的 `RC_FRONTEND_DIGEST`、`RC_BACKEND_DIGEST`、`RC_EXPORTER_DIGEST` 與 `RC_MCP_DIGEST`，各填 64 位十六進位字元。缺少時在部署前停止。本次候選版只比對官方原始碼。
+- `npm run package:linux` 依 Docker daemon 的 Linux 架構產生發行包與 SHA-256 檔。在 `test-results/` 驗證後解壓到空目錄。依[Linux 指南](linux.zh-TW.md)使用測試帳號，驗證初次連線唯讀、真實 client 呼叫、編輯授權和移除憑證。Codex 測試使用臨時 `CODEX_HOME`。
+
+## 其他站點的專用檔案
+
+在私有 `.env` 設定 `E2E_TARGETS_FILE`、`PENPOT_STORAGE_STATE` 及上游地址。清單格式為 `{"base":"站點網址","files":[{"id":"UUID A","name":"Headless acceptance A","url":"編輯器連結 A"},{"id":"UUID B","name":"Headless acceptance B","url":"編輯器連結 B"}]}`。兩個檔案須已存在，這些測試會修改內容。
 
 ```bash
 npm run build
 node --env-file=.env --import tsx test/e2e.ts
 node --env-file=.env --import tsx test/multi-client.ts
-# 若要測試既有 HTTP Gateway，另在 .env 設定 E2E_HTTP_URL。
 ```
 
-HTTP token 從 `.state/gateway-token` 讀取，不寫入紀錄。Manifest 格式：`{ "base": "site origin", "files": [{ "id": "file UUID A", "name": "Headless acceptance A", "url": "workspace URL A" }, { "id": "file UUID B", "name": "Headless acceptance B", "url": "workspace URL B" }] }`。專用測試檔必須事先存在，腳本不會搜尋使用者設計。
-
-隔離站使用 `E2E_TARGETS_FILE=.state/fixture-220-targets.json npm run test:load`。用既有站點做負載對照時，在 `.env` 設定對應的 `PENPOT_STORAGE_STATE` 和 `PENPOT_MCP_DEV_SITE_HOST`（限信任的站點主機名稱，不含協定、port 或路徑），再以 `docker compose -f compose.dev.yaml up -d` 啟動開發 sidecar，允許瀏覽器直連。預設清理 fixture，`LOAD_KEEP_FIXTURE=1` 才保留負載圖形。參數與重現方式見[效能指南](performance.zh-TW.md)。
-
-## 覆蓋範圍
-
-測試以四個獨立 clients 檢查同檔序列化與跨檔重疊，並涵蓋頁面／handle 目標、儲存確認與冷讀、未知寫入、容量限制、回收、關機恢復、錯誤分類與紀錄遮罩。關機情境包含 12 秒寫入、重複 SIGTERM、注入一次 close 失敗、恢復讀取與自動重試。
-
-測試會操作官方上游的公開 MCP 工具，不代表每個 Plugin API、唯讀角色或動態撤權組合均已驗證。Viewer／分享連結、多租戶／跨站與 SSO/MFA 自動更新仍不在實作範圍。
-
-報告保存在已忽略的 `test-results/`，部署專用的結果請留在本機；依[效能指南](performance.zh-TW.md)重現自己的負載量測。
+測試既有 HTTP Gateway 可指定 `E2E_HTTP_URL`，並讓 `GATEWAY_TOKEN_FILE` 指向只含測試憑證的私有檔案。手動部署預設使用 `.state/gateway-token`。勿使用正式憑證。若要直接連到開發用上游比較效能，啟動 `compose.dev.yaml` 前將 `PENPOT_MCP_DEV_SITE_HOST` 設為受信任的主機名稱，不含協定、連接埠或路徑。
 
 ## 收尾
 
-測試會清理自己建立的圖形與頁面；同一組固定前綴 fixture 不可同時執行多輪負載測試。確認程序結束後，只停止測試服務：
+測試會移除自行建立的圖形和頁面。結束後只停止測試服務，以下指令保留測試資料 volumes。
 
 ```bash
 docker compose --env-file .env.example -f compose.dev.yaml down
-docker compose -f test/compose.yaml --profile faults down
+docker compose --env-file .env.example -f test/compose.yaml --profile faults down
 ```
 
-`down` 保留 volumes，只有明確要重置 fixture 時才使用 `down -v`。上述指令不會停止正式 Gateway，其關機與儲存行為見 [README](../README.zh-TW.md)。
+驗收範圍限於這些檔案與實際呼叫的 Plugin API。互動終端機另行驗收。尚未進行首次使用者研究或自動 SSO／MFA 驗證。

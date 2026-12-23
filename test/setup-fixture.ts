@@ -13,7 +13,7 @@ try {
   const context = await browser.newContext();
   try { await passwordLogin(context, base, email, password); }
   catch {
-    execFileSync('docker', ['compose','-f','test/compose.yaml','exec','-T','penpot-backend','./manage.py','create-profile','-e',email,'-p',password,'-n','Headless Test','--skip-tutorial','--skip-walkthrough'], { stdio: 'pipe' });
+    execFileSync('docker', ['compose','--env-file','.env.example','-f','test/compose.yaml','exec','-T','penpot-backend','./manage.py','create-profile','-e',email,'-p',password,'-n','Headless Test','--skip-tutorial','--skip-walkthrough'], { stdio: 'pipe' });
     await passwordLogin(context, base, email, password);
   }
   const rpc = async (name: string, data = {}) => {

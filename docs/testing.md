@@ -1,74 +1,68 @@
 # Testing
 
-**English** | [繁體中文](testing.zh-TW.md) | [README](../README.md)
+**English** · [繁體中文](testing.zh-TW.md) · [README](../README.md)
 
-Run fast checks first, then select integration tests for the changed behavior. Load tests are optional. Tests use dedicated `Headless acceptance …` files, never production designs; results stay in untracked `test-results/`.
+Use Node.js 22+, Docker Engine and the Compose plugin on Linux. Run suites one at a time. Use dedicated acceptance files only. Reports and private fixture data belong in ignored `test-results/` and `.state/`.
 
-## Commands
+## Isolated Penpot 2.20.0
 
-| Command | Coverage and when to run |
-|---|---|
-| `npm run check && npm test` | Types and unit/HTTP regressions; routine changes, no Penpot required |
-| `npm run test:acceptance` | Build, stdio/HTTP, PNG, persistence, and four clients sharing one or multiple files; routing changes or releases |
-| `npm run test:editor` | Competing sessions, held saves, cross-file navigation, SVG/PNG fill, pages and Plugin errors. Run for adapter changes or Penpot upgrades, isolated fixture only |
-| `npm run test:faults` | Startup/navigation/authentication, SDK/sidecar timeouts, browser/page loss, capacity, and shutdown; lifecycle changes, isolated fixture only |
-| `npm run test:reads` | Dashboard discovery, browserless HTTP, ETag validation, saved-data consistency, 3,000-shape comparison and memory; backend-reader changes |
-| `npm run test:load` | 3,000 shapes per file, direct/Proxy comparison, concurrent reads, overload, and repeated scans; performance changes |
-| `npm run test:reclamation` | Repeated reads/writes, page changes, explicit/idle reclamation, and process resources for a 3,000-shape file; resource-lifecycle changes |
-| `npm run test:diagnostics` | ABBA logging on/off comparison for warm reads and 1 MiB responses; logging changes |
-
-Acceptance combines `e2e.ts` and `multi-client.ts`; fault tests also run `shutdown.ts` in a separate process. Fixture validation, session paths, and reports share [test/support.ts](../test/support.ts).
-
-## Isolated fixture
+Run from a development checkout without site-specific overrides. The first two commands need no Penpot site. Wait for the backend to start before creating the fixture.
 
 ```bash
 npm ci
+npm run check && npm test && npm run build
 npm run browser:install
 docker compose --env-file .env.example -f compose.dev.yaml up -d
-docker compose -f test/compose.yaml --profile faults up -d
-# First run: create the test account, two files, and local session.
+docker compose --env-file .env.example -f test/compose.yaml --profile faults up -d
 npm run fixture:setup
-npm run check && npm test
+export PENPOT_MCP_ROUTING=paired
+npm run test:setup
 npm run test:editor
 npm run test:faults
 npm run test:acceptance
 npm run test:reads
 ```
 
-Tests default to `.state/fixture-220-targets.json` and `.state/fixture-220-session.json`. Editor/fault tests require `http://127.0.0.1:19001`. The development sidecar uses ports 14401/14402; the `faults` sidecar uses 14411/14412. Both are separate from the production gateway's private sidecar.
+[Test Compose](../test/compose.yaml) pins the four Penpot images. The fixture uses loopback port 19001, the private development MCP service uses 14401 and 14402 and the timeout service uses 14411 and 14412. Fixed credentials and relaxed authentication are for disposable, local tests only. [Fixture setup](../test/setup-fixture.ts) creates or reuses two files, writes `.state/fixture-220-targets.json` and renews `.state/fixture-220-session.json`.
 
-[Test Compose](../test/compose.yaml) pins Penpot 2.20.0 by digest. The versioned Compose project and fixture files leave 2.18 test data untouched. When upgrading, check frontend, backend, exporter, and MCP versions together. The loopback fixture's simplified authentication and fixed test credentials are for isolated tests only.
+| Suite | What to check |
+|---|---|
+| `npm run check && npm test` | Strict types for source and tests, unit tests, HTTP authorization, session files, URL handling, queue cancellation, resource guards and operator recovery |
+| `npm run test:setup` | Temporary Linux installation, repeat setup, exclusive lock, shared stdio, protected export, offline sidecar, real saved read, revocation, locating interrupted files and upgrade rollback |
+| `npm run test:acceptance` | Build, stdio, PNG, four clients sharing one credential, cross-file overlap, isolated credentials, version conflict before dispatch and exclusive management |
+| `npm run test:editor` | Competing sessions, late sockets, native waits, rejection, navigation, pages and PNG/SVG. A simulated backend rejection exercises the actual Plugin and rollback warning |
+| `npm run test:faults` | Browser loss, timeouts, startup, shutdown under load, recovery reads and retry. Use only the local fixture |
+| `npm run test:reads` | Team and project discovery, conditional reads, matching 3,000-shape scans, second page, selective results and write visibility |
+| `npm run test:research` | [Disposable team study](write-research.md) of team search, permission revocation, text updates, stale revisions, collaboration and snapshot restore. Restricted to the local fixture |
+| `npm run test:isolation` | Linux browser memory and disconnect impact with independent and shared Chromium |
+| `npm run test:load`, `npm run test:reclamation`, `npm run test:diagnostics` | [Performance](performance.md), saturation, persistence, explicit and idle release and logging overhead |
 
-## Existing installations
+## Release checks
 
-Set `E2E_TARGETS_FILE` and `PENPOT_STORAGE_STATE` in your private `.env`, using [.env.example](../.env.example) as a reference. The manifest must contain two dedicated files and the storageState must be authorized for that site:
+- `npm run test:official` needs network access. It checks six MCP files for equality between [2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) and [2.20.1-RC2](https://github.com/penpot/penpot/releases/tag/2.20.1-RC2) and checks that four read commands exist. It cannot establish runtime compatibility.
+- Run `npm run test:legacy` for the 2.18.6 stack. Run `node --import tsx test/compatibility.ts --subpath` to exercise 2.20.0 under `/penpot/`. Each creates a temporary Compose project on 19002, 14421 and 14422, signs in, reads, edits, confirms saving, reopens, exports PNG and removes only its own test volumes.
+- For `npm run test:candidate`, supply verified `RC_FRONTEND_DIGEST`, `RC_BACKEND_DIGEST`, `RC_EXPORTER_DIGEST` and `RC_MCP_DIGEST` as 64 hex digits each. Missing values stop the test before deployment. The RC has only been checked at source level here.
+- `npm run package:linux` emits a bundle and SHA-256 file for the Docker daemon's Linux architecture. Verify the checksum in `test-results/` and extract to a clean directory. Follow the [Linux guide](linux.md) with a disposable account. Verify read-only first contact, a real client call, explicit edit approval and credential removal. Use a temporary `CODEX_HOME` for Codex tests.
+
+## Dedicated files on another site
+
+Set `E2E_TARGETS_FILE`, `PENPOT_STORAGE_STATE` and upstream addresses in a private `.env`. The manifest is `{"base":"site URL","files":[{"id":"UUID A","name":"Headless acceptance A","url":"workspace URL A"},{"id":"UUID B","name":"Headless acceptance B","url":"workspace URL B"}]}`. Both files must exist. These tests make edits.
 
 ```bash
 npm run build
 node --env-file=.env --import tsx test/e2e.ts
 node --env-file=.env --import tsx test/multi-client.ts
-# To test an existing HTTP gateway, also set E2E_HTTP_URL in .env.
 ```
 
-The HTTP token is read from `.state/gateway-token` without logging it. Manifest format: `{ "base": "site origin", "files": [{ "id": "file UUID A", "name": "Headless acceptance A", "url": "workspace URL A" }, { "id": "file UUID B", "name": "Headless acceptance B", "url": "workspace URL B" }] }`. These test files must already exist; scripts do not search user designs.
-
-For the isolated load test use `E2E_TARGETS_FILE=.state/fixture-220-targets.json npm run test:load`. For a direct load comparison on another site, set `PENPOT_STORAGE_STATE` and `PENPOT_MCP_DEV_SITE_HOST` in `.env`. Use only the trusted site hostname without scheme, port or path. Start the development sidecar with `docker compose -f compose.dev.yaml up -d` to allow the browser Origin. Fixtures are cleaned by default; `LOAD_KEEP_FIXTURE=1` retains load-test shapes. See [performance](performance.md) for workload options and reproduction.
-
-## Coverage
-
-The suite checks same-file serialization and cross-file overlap with four independent clients, page/handle targeting, save confirmation and cold readback, uncertain writes, capacity limits, reclamation, shutdown recovery, error classification, and log redaction. Shutdown coverage includes a 12-second write, repeated SIGTERM, an injected close failure, recovery reads, and automatic retries.
-
-The suite exercises the upstream's public MCP tools; this does not validate every Plugin API, read-only role, or permission-revocation combination. Viewer/share links, multiple tenants/sites, and automatic SSO/MFA renewal remain outside the implementation scope.
-
-Reports stay in ignored `test-results/`. Keep deployment-specific results local; use the [performance guide](performance.md) to reproduce measurements for your workload.
+For an existing HTTP test gateway set `E2E_HTTP_URL` and `GATEWAY_TOKEN_FILE` to a private file containing the test credential. The default file is `.state/gateway-token` for manual deployments. Avoid using production credentials. To compare a browser with the development sidecar, set `PENPOT_MCP_DEV_SITE_HOST` to the trusted hostname alone before starting `compose.dev.yaml`.
 
 ## Cleanup
 
-Tests remove their own shapes and pages. Do not run overlapping load tests against the same fixed-prefix fixture. Once test processes finish, stop only the test services:
+The suites remove their own shapes and pages. After the tests finish, stop only the test services. These commands preserve fixture volumes.
 
 ```bash
 docker compose --env-file .env.example -f compose.dev.yaml down
-docker compose -f test/compose.yaml --profile faults down
+docker compose --env-file .env.example -f test/compose.yaml --profile faults down
 ```
 
-`down` retains volumes; use `down -v` only for an intentional fixture reset. These commands do not stop the production gateway. Its shutdown/save behavior is documented in the [README](../README.md).
+Coverage is limited to the exercised Plugin methods and fixtures. Interactive terminal checks are separate from automated tests. There has been no usability study with first-time users or automatic SSO/MFA validation.
