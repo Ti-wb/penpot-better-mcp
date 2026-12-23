@@ -1,3 +1,4 @@
+import type { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
 import { checkCancelled, FileQueue, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
 import type { SavedDocumentReader } from './backend-reader.js';
@@ -16,18 +17,32 @@ export class DocumentWorker {
   private idle?: NodeJS.Timeout;
   private stopping = false;
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
-    readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader) {}
+    readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
+    private readonly recovery?: {journal:RecoveryJournal;fileId:string}) {}
   get documentCount() { return this.documents.size; }
 
-  async retire() {
-    await this.adapter.close();
+  private async protect<T>(task:()=>Promise<T>) {
+    try { return await task(); }
+    catch (error) {
+      if (this.recovery && error instanceof GatewayError && error.outcomeUnknown) {
+        const {fileId,journal}=this.recovery;
+        this.reader?.invalidate?.(fileId);
+        await journal.suspend(fileId,error);
+      }
+      throw error;
+    }
+  }
+  private async saved() {
+    if (this.recovery) await this.recovery.journal.confirmed(this.recovery.fileId,this);
     this.queue.saved(this);
+  }
+  async retire() {
+    await this.protect(async()=>{ await this.adapter.close(); await this.saved(); });
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
 
   private async savePending() {
-    await this.adapter.flushPending();
-    this.queue.saved(this);
+    await this.protect(async()=>{ await this.adapter.flushPending(); await this.saved(); });
   }
   async drainEditor() {
     if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending());
@@ -45,9 +60,12 @@ export class DocumentWorker {
     const result = this.queue.enqueue(async () => {
       try {
         if (job) checkCancelled(job);
-        await this.queue.switchTo(this);
+        const blocked=this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
+        if (!blocked) await this.queue.switchTo(this);
+        else if (operation!=='read_document' && operation!=='close_document')
+          await this.recovery!.journal.assertReady(this.recovery!.fileId);
         return await this.diagnostics.run(operation, queuedAt, queuedAhead,
-          () => this.scheduler ? this.scheduler.run(operation, task) : task(), this.scheduler?.id);
+          () => this.protect(()=>this.scheduler ? this.scheduler.run(operation, task) : task()), this.scheduler?.id);
       }
       finally {
         if (usesEditor) { this.pending--; this.scheduleIdle(); }
@@ -86,7 +104,10 @@ export class DocumentWorker {
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
   readSaved<T>(task: () => Promise<T>) {
-    return this.serial('read_document', async () => { await this.savePending(); return task(); });
+    return this.serial('read_document', async () => {
+      if (!this.recovery || !await this.recovery.journal.lookup(this.recovery.fileId)) await this.savePending();
+      return task();
+    });
   }
   openPage(handle: string, pageId: string) {
     return this.serial('open_page', async () => {
@@ -124,15 +145,25 @@ export class DocumentWorker {
       }
       checkCancelled(job);
       job.state='dispatched';
-      const result=await this.adapter.execute(target,code,save);
-      if (save==='deferred' && result._meta?.saveState!=='confirmed') this.queue.defer(this,()=>this.drainEditor());
-      else this.queue.saved(this);
-      return result;
+      await this.recovery?.journal.begin(target.fileId,this);
+      this.reader?.invalidate?.(target.fileId);
+      // Keep an intent through deferred edits, until this editor confirms saving.
+      this.queue.defer(this,()=>this.drainEditor());
+      try {
+        const result=await this.adapter.execute(target,code,save);
+        if (save==='wait' && result.isError) await this.savePending();
+        else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();
+        return result;
+      } catch (error) {
+        if (!(error instanceof GatewayError)) throw new GatewayError('EXECUTION_UNKNOWN','The result was lost. Read saved data before continuing.',true);
+        if (!error.outcomeUnknown) await this.savePending();
+        throw error;
+      }
     },job);
   }
   flush(handle: string) { return this.serial('flush_document', async () => {
     const result=await this.adapter.flush(this.target(handle));
-    if (!result.isError) this.queue.saved(this);
+    if (!result.isError) await this.saved();
     return result;
   }); }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }

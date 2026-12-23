@@ -26,9 +26,13 @@ services:
       PENPOT_IDLE_MS: ${PENPOT_IDLE_MS:-600000}
       PENPOT_MAX_WORKERS: ${PENPOT_MAX_WORKERS:-2}
       GATEWAY_ACCESS_FILE: ${GATEWAY_ACCESS_FILE:-}
+      GATEWAY_RECOVERY_DIR: /app/recovery
+      GATEWAY_CONTROL_SOCKET: /tmp/pbm-admin/control.sock
       GATEWAY_TOKEN_FILE: /app/.state/gateway-token
       HOST: 0.0.0.0
-    volumes: ["./.state:/app/.state:ro"]
+    volumes:
+      - ./.state:/app/.state:ro
+      - ./.state/recovery:/app/recovery
     logging:
       driver: local
       options:

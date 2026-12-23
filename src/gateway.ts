@@ -1,3 +1,4 @@
+import { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
 import { type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
@@ -32,7 +33,8 @@ export class Gateway implements GatewayApi {
   readonly list?: SavedDocumentReader['list'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
-    private readonly reader?: SavedDocumentReader) {
+    private readonly reader?: SavedDocumentReader,
+    private readonly journal = reader ? new RecoveryJournal(baseUrl) : undefined) {
     this.pool = new WorkerPool(maxWorkers, diagnostics);
     const list = reader?.list?.bind(reader);
     if (list) {
@@ -51,7 +53,8 @@ export class Gateway implements GatewayApi {
     const key=this.key(fileId);
     const shared = [...this.workers.values()].find(e=>e.fileId===fileId)?.worker.queue;
     const slot=this.pool.register(()=>worker.retire(),()=>adapter.hasResources);
-    const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared,this.reader);
+    const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared,this.reader,
+      this.journal && {journal:this.journal,fileId});
     const entry = {key,fileId,adapter,pending:0,worker};
     this.workers.set(key,entry);
     return entry;
@@ -113,7 +116,29 @@ export class Gateway implements GatewayApi {
       if (!this.reader) throw new GatewayError('READ_UNAVAILABLE', 'The backend reader is not configured.');
     } catch (error) { return this.reject<Awaited<ReturnType<SavedDocumentReader['read']>>>('read_document', error); }
     return this.dispatch('read_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
-      entry => entry.worker.readSaved(() => this.reader!.read(target, options)));
+      entry => entry.worker.readSaved(async () => {
+        const result=await this.reader!.read(target, options);
+        const recovery=await this.journal?.lookup(target.fileId);
+        if (!recovery) return result;
+        const part=result.content[0];
+        if (part.type==='text') part.text=JSON.stringify({...JSON.parse(part.text),recovery});
+        return {...result,_meta:{...result._meta,recovery}};
+      }));
+  }
+  async acknowledge(url:string,id:string,snapshotId:string) {
+    const target=parseDocument(url,this.baseUrl);
+    if (!this.reader || !this.journal) throw new GatewayError('READ_UNAVAILABLE','Saved reads are required.');
+    return this.exclusive(async()=>{
+      const marker=await this.journal!.lookup(target.fileId);
+      if (!marker || marker.id!==id) throw new GatewayError('RECOVERY_CHANGED','Check the latest recovery record.');
+      await this.releaseEntries([...this.workers.values()].filter(e=>e.fileId===target.fileId));
+      this.reader!.invalidate?.(target.fileId);
+      const result=await this.reader!.read(target,{snapshotId});
+      const first=result.content[0];
+      if (result.isError || first?.type!=='text' || JSON.parse(first.text).snapshotId!==snapshotId)
+        throw new GatewayError('SNAPSHOT_CHANGED','Read the file again before resuming.');
+      await this.journal!.acknowledge(target.fileId,id);
+    });
   }
   openPage(handle: string, pageId: string) {
     return this.newHandle('open_page', () => this.dispatch('open_page', () => this.target(handle), async entry => {
@@ -126,6 +151,7 @@ export class Gateway implements GatewayApi {
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
     if (options.scope==='management') return this.exclusive(async()=>{
       const entry=this.target(handle);
+      await this.journal?.assertReady(entry.fileId);
       const entries=[...this.workers.values()];
       // Drain every prior save, even for files not named by the script.
       for (const item of entries) {
@@ -180,7 +206,7 @@ export class Gateway implements GatewayApi {
     }) : 'unchecked';
     const worker = file ? this.workers.get(this.key(file.fileId)) : undefined;
     return {login, read, upstream, editor: worker?.adapter.editorStatus ?? 'unchecked',
-      fileRead: access, fileEdit: canEdit, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
+      fileRead: access, fileEdit: canEdit, recovery: file && access==='ok' ? await this.journal?.lookup(file.fileId) : undefined, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
         : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before editing.'} : {})};
   }

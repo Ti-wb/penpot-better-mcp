@@ -1,0 +1,108 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { GatewayError } from './errors.js';
+
+const record = z.object({
+  id: z.string().uuid(), at: z.string().datetime(),
+  reason: z.enum(['EXECUTION_UNKNOWN','SAVE_UNCONFIRMED','CHANGES_ROLLED_BACK']),
+});
+export type Recovery = z.infer<typeof record>;
+
+/**
+ * One durable intent per file. A crash between dispatch and confirmation is
+ * indistinguishable from a lost response. No URLs, names, script or content
+ * are needed to recover. Calls for a given file are serialized by FileQueue.
+ */
+export class RecoveryJournal {
+  private readonly active = new Map<string,{marker:Recovery;owner:object}>();
+  private readonly blocked = new Map<string,Recovery>();
+  constructor(private readonly site: string, private readonly directory?: string) {}
+
+  private path(file: string) {
+    return join(this.directory!,createHash('sha256').update(this.site+'\0'+file).digest('hex')+'.json');
+  }
+
+  async lookup(file: string): Promise<Recovery | undefined> {
+    const blocked=this.blocked.get(file);
+    if (blocked || this.active.has(file) || !this.directory) return blocked;
+    try {
+      const marker=record.parse(JSON.parse(await readFile(this.path(file),'utf8')));
+      this.blocked.set(file,marker);
+      return marker;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code==='ENOENT') return;
+      throw new GatewayError('RECOVERY_UNAVAILABLE','Cannot read the local recovery record. Check server storage and permissions.',true);
+    }
+  }
+
+  async assertReady(file:string) {
+    const recovery=await this.lookup(file);
+    if(recovery) throw new GatewayError('RECOVERY_REQUIRED',
+      'Editing is paused. Read the saved design, compare the affected objects and ask the server owner to run ./setup recover after reviewing the result. Do not replay the previous script.',
+      true,{recovery});
+  }
+
+  async begin(file: string, owner:object) {
+    await this.assertReady(file);
+    const previous=this.active.get(file);
+    if (previous) {
+      if (previous.owner!==owner) throw new GatewayError('BUSY','Another editor is still saving this file.');
+      return;
+    }
+    const marker:Recovery={id:randomUUID(),at:new Date().toISOString(),reason:'EXECUTION_UNKNOWN'};
+    if (this.directory) {
+      try {
+        await mkdir(this.directory,{recursive:true,mode:0o700});
+        await writeFile(this.path(file),JSON.stringify(marker),{flag:'wx',mode:0o600,flush:true});
+      } catch {
+        throw new GatewayError('RECOVERY_UNAVAILABLE','Cannot record this edit safely. Check the recovery directory and free space. No script ran.');
+      }
+    }
+    this.active.set(file,{marker,owner});
+  }
+
+  async suspend(file:string, error:unknown) {
+    if (!(error instanceof GatewayError) || !error.outcomeUnknown ||
+        !['CHANGES_ROLLED_BACK','SAVE_UNCONFIRMED','EXECUTION_UNKNOWN'].includes(error.code)) return;
+    if (this.blocked.has(file)) return;
+    const marker:Recovery = {
+      id:this.active.get(file)?.marker.id ?? randomUUID(), at:new Date().toISOString(), reason:error.code as Recovery['reason'],
+    };
+    this.active.delete(file);
+    this.blocked.set(file,marker);
+    if (this.directory) {
+      try {
+        await mkdir(this.directory,{recursive:true,mode:0o700});
+        const path=this.path(file);
+        const tmp=path+'.'+randomUUID()+'.tmp';
+        await writeFile(tmp,JSON.stringify(marker),{flag:'wx',mode:0o600,flush:true});
+        await rename(tmp,path);
+      } catch {
+        throw new GatewayError('RECOVERY_UNAVAILABLE','Editing is paused. Check recovery storage, then verify the saved file before resuming.',true);
+      }
+    }
+  }
+
+  private async remove(file:string) {
+    if (!this.directory) return;
+    try { await unlink(this.path(file)); }
+    catch { throw new GatewayError('SAVE_UNCONFIRMED','Cannot clear the recovery record. Check the saved design before continuing.',true); }
+  }
+
+  async confirmed(file:string,owner:object) {
+    // A later successful save can never retroactively clear a blocked edit.
+    if (this.active.get(file)?.owner!==owner) return;
+    await this.remove(file);
+    this.active.delete(file);
+  }
+
+  async acknowledge(file:string, recoveryId:string) {
+    const marker=await this.lookup(file);
+    if (!marker || marker.id!==recoveryId)
+      throw new GatewayError('RECOVERY_CHANGED','This recovery record has changed. Read the saved version again.');
+    await this.remove(file);
+    this.blocked.delete(file);
+  }
+}

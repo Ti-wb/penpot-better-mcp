@@ -1,4 +1,5 @@
 /** Linux-only installer acceptance. Points exclusively at the disposable local Penpot stack. */
+import { RecoveryJournal } from '../src/recovery.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -31,7 +32,7 @@ try {
   for(const service of [gateway,auth]) {delete service.networks;service.network_mode='host';}
   delete gateway.ports;
   Object.assign(gateway.environment,{HOST:'127.0.0.1',PORT:String(port),PENPOT_UPSTREAM_HTTP:'http://127.0.0.1:1/mcp'});
-  gateway.healthcheck.test[2]=gateway.healthcheck.test[2].replace(':3000/',':'+port+'/');
+  gateway.healthcheck.test=gateway.healthcheck.test.map((part:string)=>part.replace(':3000/',':'+port+'/'));
   writeFileSync(local('compose.yaml'), JSON.stringify(compose));
   copyFileSync('setup',local('setup'));
   execFileSync('docker',['build','--provenance=false','--iidfile',local('server-image.id'),'.'],{stdio:'inherit'});
@@ -39,6 +40,8 @@ try {
   copyFileSync('.state/fixture-220-session.json',local('.state/session.json'));
   chmodSync(local('.state/session.json'),0o600);
   writeFileSync(local('.env'),`COMPOSE_PROJECT_NAME=${project}\nPENPOT_BASE_URL=${fixture.base}\nGATEWAY_PORT=${port}\n`,{mode:0o600});
+  // Simulate a crash during a previous edit, before this container starts.
+  await new RecoveryJournal(fixture.base,local('.state/recovery')).begin(fixture.files[0].id,{});
   assert.match(setup(),/Saved reads • ok.*Official MCP • unavailable/);
   const snapshot=()=>['.env','.state/session.json','.state/clients.json'].map(file=>readFileSync(local(file),'utf8'));
   const initial=snapshot();
@@ -50,12 +53,20 @@ try {
   assert.deepEqual((await client.listTools()).tools.map(t=>t.name).sort(),['gateway_status','list_documents','read_document']);
   const result=CallToolResultSchema.parse(await client.callTool({name:'read_document',arguments:{url:fixture.files[0].url}}));
   assert(result.content[0].type==='text' && JSON.parse(result.content[0].text).file.name===fixture.files[0].name);
+  assert.equal(result._meta?.recovery && (result._meta.recovery as any).reason,'EXECUTION_UNKNOWN');
   const denied=await client.callTool({name:'execute_code',arguments:{documentHandle:randomUUID(),code:'return 1;'}});
   assert(denied.isError);
   setup('revoke','review');
   await assert.rejects(client.listTools(undefined,{timeout:5000}),/Connection failed/);
   assert.match(setup('status'),/Browsers • 0/);
+  await client.close();
+  assert.match(setup('stop'),/Gateway drained/);
+  setup('start');
+  assert.match(setup('status'),/Saved reads • ok/);
   console.log('PASS repeatable setup, protected export, offline official server, shared stdio, live revocation');
+} catch(error) {
+  execFileSync('docker',['compose','-p',project,'logs','--tail','20','gateway'],{cwd:dir,stdio:'inherit'});
+  throw error;
 } finally {
   await client.close();
   execFileSync('docker',['compose','-p',project,'down'],{cwd:dir,stdio:'inherit'});

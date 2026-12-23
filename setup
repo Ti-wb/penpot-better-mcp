@@ -15,6 +15,7 @@ Penpot Better MCP • Linux
   ./setup enable-edit [client] Enable official Penpot MCP after explicit consent
   ./setup read-only [client]   Disable edits for a client
   ./setup revoke NAME          Remove a client credential
+  ./setup recover              Review a saved file and resume editing after uncertainty
   ./setup login                Renew the same Penpot account
   ./setup adopt                Migrate a manual installation, retaining its existing token
   ./setup upgrade | rollback   Change server version with a graceful stop
@@ -27,7 +28,7 @@ action=${1:-init}
 client=${2:-default}
 case "$action" in
   help|-h|--help) usage; exit 0 ;;
-  init|test|connect|status|clients|export|enable-edit|read-only|login|adopt|upgrade|rollback|stop|start) ;;
+  init|test|connect|status|clients|export|enable-edit|read-only|login|recover|adopt|upgrade|rollback|stop|start) ;;
   add|revoke) [[ $# == 2 ]] || fail "Supply a client name. See ./setup help." ;;
   *) usage >&2; exit 1 ;;
 esac
@@ -37,7 +38,9 @@ docker info >/dev/null 2>&1 || fail "Docker is not running or your account lacks
 [[ ! -L .state && ! -L .env ]] || fail "Use a private installation directory, not a symlink for .env or .state."
 mkdir -p .state
 [[ -O .state && -w .state ]] || fail "Run setup as the owner of .state."
-chmod 700 .state
+[[ ! -L .state/recovery ]] || fail "Use a private recovery directory."
+mkdir -p .state/recovery
+chmod 700 .state .state/recovery
 if [[ "$action" != connect && "$action" != status && "$action" != test ]]; then
   exec 9>.state/setup.lock
   flock -n 9 || fail "Another setup command is in progress."
@@ -109,16 +112,32 @@ if [[ ! -f .env ]]; then
   )
 fi
 # Never replace a similarly named deployment in another directory.
-for container in $(compose ps -aq gateway upstream); do
+containers=$(compose ps -aq gateway upstream) || fail "Check Compose settings in .env."
+for container in $containers; do
   owner=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container")
   [[ "$owner" == "$(pwd -P)" ]] || fail "A different installation owns this Compose project. Use a unique COMPOSE_PROJECT_NAME."
 done
 
+stop_gateway() {
+  local running
+  running=$(compose ps -q --status running gateway) || return 1
+  [[ -n "$running" ]] || return 0
+  if compose exec -T gateway test -f dist/operator.js; then
+    compose exec -T gateway node dist/operator.js drain || fail "Gateway kept running. Resolve the save problem before stopping."
+  else
+    [[ -t 0 ]] || fail "This older gateway cannot drain automatically. Stop it after work completes."
+    printf 'Older gateway detected. After checking all edits are saved, type STOP: '
+    read -r confirmed
+    [[ "$confirmed" == STOP ]] || fail "Older gateway kept running."
+  fi
+  compose stop gateway
+}
 start_server() {
   if [[ -f .state/edit-enabled ]]; then compose up -d --wait upstream || echo 'Official MCP unavailable. Saved reads can still work.' >&2; fi
   compose up -d --no-deps --no-build --pull never --wait --wait-timeout 60 gateway
 }
 case "$action" in
+  recover) compose exec gateway node dist/operator.js recover; exit ;;
   connect|status) endpoint "$action" "$client"; exit ;;
   test)
     printf 'Paste the workspace URL: ' >&2
@@ -131,7 +150,7 @@ case "$action" in
     admin enable-edit "$client"
     touch .state/edit-enabled
     exit ;;
-  stop) compose stop gateway && compose stop upstream; exit ;;
+  stop) stop_gateway; compose stop upstream; exit ;;
   start) start_server; exit ;;
   upgrade|rollback)
     [[ -f .state/clients.json ]] || fail "Run ./setup first."
@@ -141,9 +160,10 @@ case "$action" in
       pin "$(<.state/candidate-image)"
     else prepare_image; fi
     if [[ $(<.state/image) == "$(<.state/candidate-image)" ]]; then echo 'Already up to date.'; exit 0; fi
-    compose stop gateway
-    if ! start_server; then
+    stop_gateway
+    if ! start_server || ! endpoint status "$client"; then
       echo 'Upgrade failed. Restoring the previous gateway.' >&2
+      stop_gateway
       pin "$(<.state/image)"
       start_server
       exit 1
@@ -152,7 +172,7 @@ case "$action" in
   init|adopt|login)
     admin "$action"
     if [[ "$action" == adopt ]]; then touch .state/edit-enabled; fi
-    if [[ "$action" == login || "$action" == adopt ]]; then compose stop gateway; fi
+    if [[ "$action" == login || "$action" == adopt ]]; then stop_gateway; fi
     start_server ;;
 esac
 endpoint status "$client"

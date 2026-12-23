@@ -1,7 +1,9 @@
+import { startControl } from './control.js';
+import { RecoveryJournal } from './recovery.js';
 import { managedAccess } from './access.js';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfig } from './config.js';
 import { HeadlessAdapter } from './headless-adapter.js';
@@ -17,7 +19,8 @@ async function main() {
   if (!process.env.PLAYWRIGHT_BROWSERS_PATH && existsSync('.runtime/browsers')) process.env.PLAYWRIGHT_BROWSERS_PATH = resolve('.runtime/browsers');
   const config = loadConfig();
   const diagnostics = new Diagnostics(config.diagnostics ? record => console.error(JSON.stringify(record)) : undefined);
-  const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics));
+  const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics),
+    new RecoveryJournal(config.baseUrl,process.env.GATEWAY_RECOVERY_DIR || resolve(dirname(config.storageState),'recovery')));
   let closeTransport: () => Promise<void>;
   let mcp: ReturnType<typeof createMcpServer> | undefined;
   const policy = process.env.GATEWAY_ACCESS_FILE || (existsSync('.state/clients.json') ? '.state/clients.json' : undefined);
@@ -25,11 +28,13 @@ async function main() {
     const token = policy ? await managedAccess(policy, config.baseUrl)
       : (await readFile(process.env.GATEWAY_TOKEN_FILE || '.state/gateway-token', 'utf8')).trim();
     const app = createHttpApp(gateway, token);
+    const control=process.env.GATEWAY_CONTROL_SOCKET ? await startControl(gateway,process.env.GATEWAY_CONTROL_SOCKET) : undefined;
     const server = app.listen(Number(process.env.PORT || 3000), process.env.HOST || '127.0.0.1');
     closeTransport = () => new Promise<void>((resolve, reject) => {
+      control?.close();
       server.close(error => error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING' ? reject(error) : resolve());
     });
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.once('listening', resolve); });
+    await new Promise<void>((resolve, reject) => { server.once('error', error=>{control?.close();reject(error);}); server.once('listening', resolve); });
     console.error('Penpot Better MCP HTTP listener ready');
   } else {
     if (policy) throw new Error('Use ./setup connect to share the HTTP service.');
@@ -46,4 +51,6 @@ async function main() {
   if (mcp) mcp.server.onclose = () => { void stop(); };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { void stop(); });
 }
-main().catch(() => { console.error('Gateway startup failed. Check configuration and required files.'); process.exitCode = 1; });
+main().catch(error => {
+  const code=(error as NodeJS.ErrnoException)?.code;
+  console.error('Gateway startup failed. Check configuration and required files.',typeof code==='string' && /^[A-Z_]+$/.test(code) ? code : ''); process.exitCode = 1; });

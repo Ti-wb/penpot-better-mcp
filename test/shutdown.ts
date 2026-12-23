@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,8 +18,9 @@ const portServer=createServer().listen(0,'127.0.0.1');await once(portServer,'lis
 const port=(portServer.address() as AddressInfo).port;await new Promise<void>(r=>portServer.close(()=>r()));
 const token=randomBytes(32).toString('hex'),tokenFile=resolve(`.runtime/shutdown-token-${randomUUID()}`);
 await writeFile(tokenFile,token,{mode:0o600});
+const recovery=await mkdtemp(resolve('.runtime/shutdown-'));
 const child=spawn(process.execPath,['--import',resolve('test/fixtures/retain-on-close.mjs'),'dist/main.js','--http'],{
-  env:{...process.env,PENPOT_BASE_URL:targets.base,PENPOT_STORAGE_STATE:config.storageState,PENPOT_DIAGNOSTICS:'true',GATEWAY_TOKEN_FILE:tokenFile,HOST:'127.0.0.1',PORT:String(port)},
+  env:{...process.env,PENPOT_BASE_URL:targets.base,PENPOT_STORAGE_STATE:config.storageState,PENPOT_DIAGNOSTICS:'true',GATEWAY_TOKEN_FILE:tokenFile,GATEWAY_RECOVERY_DIR:recovery,HOST:'127.0.0.1',PORT:String(port)},
   stdio:['ignore','ignore','pipe'],
 });
 const exited=once(child,'exit');let output='';child.stderr.on('data',chunk=>{output+=chunk;});
@@ -42,8 +43,10 @@ try {
   assert(Date.now()-signaled>=10_000);check('SIGTERM drains an accepted long write and delivers its HTTP response');
   await until(()=>output.includes('"event":"shutdown_failed"'));
   assert.equal(child.exitCode,null);
-  assert.equal(data(await call('execute_code',{documentHandle:opened.documentHandle,code:'return storage.shutdownMarker;',save:'deferred'})).result,marker);
-  check('failed save confirmation keeps the original browser, handle and HTTP recovery path available');
+  const refused=await call('execute_code',{documentHandle:opened.documentHandle,code:'return storage.shutdownMarker;'});
+  assert(refused.isError && refused.content[0].type==='text' && JSON.parse(refused.content[0].text).code==='RECOVERY_REQUIRED');
+  assert.equal(data(await call('read_document',{url:targets.files[0].url})).recovery.reason,'SAVE_UNCONFIRMED');
+  check('failed close blocks further scripts, retains the browser and keeps saved reads available');
   await client.close();
   let deadline:NodeJS.Timeout;
   let exit;
@@ -65,5 +68,5 @@ try {
     assert.equal(data(await cleanup.execute(target,`return penpotUtils.findShapes(s=>s.name===${JSON.stringify(marker)}).length;`,'deferred')).result,0);
     check('owned shutdown test shape removed and cleanup verified after cold reopen');
   } catch(error){report.status='failed';throw error;}
-  finally {await cleanup.close();await rm(tokenFile,{force:true});await writeReport('shutdown.json',report);await writeFile('test-results/shutdown.log',output);}
+  finally {await cleanup.close();await rm(tokenFile,{force:true});await rm(recovery,{recursive:true,force:true});await writeReport('shutdown.json',report);await writeFile('test-results/shutdown.log',output);}
 }

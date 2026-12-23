@@ -30,6 +30,7 @@ export interface SavedDocumentReader {
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   list?(options?: ListOptions): Promise<CallToolResult>;
   checkLogin?(): Promise<void>;
+  invalidate?(fileId:string):void;
   clear(): void;
 }
 type ReadCommand = 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
@@ -81,6 +82,7 @@ export class BackendReader implements SavedDocumentReader {
     try { return await task(); }
     finally { const next = this.waiting.shift(); if (next) next(); else this.active--; }
   }
+  invalidate(id:string) { this.remove(id); }
   private remove(id: string) { const entry = this.cache.get(id); if (entry) this.cacheBytes -= entry.raw.length; this.cache.delete(id); }
   private remember(id: string, value: CachedFile) {
     this.remove(id);
