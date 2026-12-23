@@ -166,7 +166,7 @@ export class HeadlessAdapter implements DesignAdapter {
     if (this.context && this.browser?.isConnected()) return;
     if (this.browser || this.context) await this.close(true);
     const info = await stat(this.config.storageState).catch(() => null);
-    if (!info || !info.isFile()) throw new GatewayError('AUTH_REQUIRED', 'Run npm run auth in your terminal to create the Penpot login session.');
+    if (!info || !info.isFile()) throw new GatewayError('AUTH_REQUIRED', 'Run ./setup login for a managed server, or renew the manual Penpot login.');
     if (process.platform !== 'win32' && (info.mode & 0o077)) throw new GatewayError('INSECURE_SESSION', 'Set the session file permissions to 0600.');
     const { chromium } = await import('playwright');
     const browser = await chromium.launch({ headless: true,
@@ -288,7 +288,7 @@ export class HeadlessAdapter implements DesignAdapter {
       await page.goto(target.url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
       const login = page.locator('input[type="password"]');
       await page.getByTestId('mcp-btn').or(login).first().waitFor({ state: 'visible', timeout: 60_000 });
-      if (await login.isVisible()) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session expired. Run npm run auth again.');
+      if (await login.isVisible()) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session expired. Run ./setup login or renew the manual login.');
       await this.connectPlugin(editor);
       editor.ready = true;
       this.diagnostics.lifecycle('editor_ready');
@@ -357,16 +357,19 @@ export class HeadlessAdapter implements DesignAdapter {
     const result = await this.call('execute_code', { code: `return {
       fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id,
       ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready",
-      nativeSave: typeof penpot.waitForSave==="function"
+      version:penpot.version, nativeSave: typeof penpot.waitForSave==="function"
     };` });
     if (result.isError) return false;
-    try {
-      const text = result.content.find(c => c.type === 'text');
-      const data = text?.type === 'text' ? JSON.parse(text.text).result : undefined;
-      if (!data?.ready || data.fileId !== target.fileId || (target.pageId && data.pageId !== target.pageId)) return false;
-      if (this.editor) this.editor.nativeSave = this.sessionRequired && data.nativeSave === true;
-      return true;
-    } catch { return false; }
+    const text = result.content.find(c => c.type === 'text');
+    if (text?.type!=='text') return false;
+    let data;
+    try { data=JSON.parse(text.text).result; } catch { return false; }
+    if (!data?.ready || data.fileId !== target.fileId || (target.pageId && data.pageId !== target.pageId)) return false;
+    const native=this.sessionRequired && data.nativeSave === true;
+    if (!native && !/^2\.18\./.test(String(data.version)))
+      throw new GatewayError('PLUGIN_INCOMPATIBLE','Cannot verify native save support. Check the Penpot and MCP versions. Saved reads are still available.');
+    if (this.editor) this.editor.nativeSave = native;
+    return true;
   }
 
   private waitForSave() {
@@ -532,7 +535,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
       }
     }
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
-    if (save === 'wait') await this.waitForSave();
+    if (save === 'wait' || (editor.nativeSave && result.isError)) await this.waitForSave();
     this.assertCertain(target);
     const confirmed = !result.isError && !this.editor?.pending && !this.editor?.needsSaveCheck;
     return { ...result, _meta: { ...result._meta, saveState: confirmed ? 'confirmed' : 'not_confirmed' } };

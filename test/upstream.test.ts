@@ -90,6 +90,11 @@ test('only a clean native success clears the pending save barrier', async () => 
       nativeSave:scenario !== 'legacy', saveFailed:scenario === 'failed-request',
       saves: new Set(scenario==='in-flight' ? [{}] : [])} as any;
     adapter['client'] = {callTool:async () => scenario === 'script-failure' ? plugin('threw after edit') : text('{"result":1}')} as any;
+    if (scenario==='script-failure') {
+      await assert.rejects(adapter.execute(target,'return 1;', 'deferred'),{code:'SAVE_UNCONFIRMED',outcomeUnknown:true});
+      assert.equal(adapter['editor']!.pending,true);
+      continue;
+    }
     const result = await adapter.execute(target,'return 1;', 'deferred');
     assert.equal(result._meta?.saveState, scenario === 'modern' ? 'confirmed' : 'not_confirmed', scenario);
     assert.equal(adapter['editor']!.pending, scenario !== 'modern', scenario);
@@ -114,4 +119,11 @@ test('native fallback after a thrown script only probes the original workspace a
   assert.equal(calls.length,2);
   assert(!calls[1].includes('sentinel'));assert(calls[1].includes('penpot.currentFile'));
   assert.equal(adapter['editor']!.pending,false);
+});
+
+test('missing save support on modern releases cannot select the legacy UI heuristic',async()=>{
+  const target={fileId:'file',url:'https://penpot.example'};
+  const adapter=new HeadlessAdapter(loadConfig({}));
+  adapter['client']={callTool:async()=>text(JSON.stringify({result:{fileId:'file',version:'2.20.0',ready:true,nativeSave:false}}))} as any;
+  await assert.rejects(adapter['matches'](target),{code:'PLUGIN_INCOMPATIBLE'});
 });
