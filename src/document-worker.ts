@@ -18,7 +18,9 @@ export class DocumentWorker {
   private stopping = false;
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
-    private readonly recovery?: {journal:RecoveryJournal;fileId:string}) {}
+    private readonly recovery?: {journal:RecoveryJournal;fileId:string}) {
+    this.adapter.onSaveRequest?.(id=>this.reader?.invalidate?.(id));
+  }
   get documentCount() { return this.documents.size; }
 
   private async protect<T>(task:()=>Promise<T>) {
@@ -146,7 +148,9 @@ export class DocumentWorker {
       checkCancelled(job);
       job.state='dispatched';
       await this.recovery?.journal.begin(target.fileId,this);
-      this.reader?.invalidate?.(target.fileId);
+      // For unobserved edits the next request still requires Penpot to
+      // reauthorize and accept the ETag. There is no offline cache hit.
+      if (!this.adapter.onSaveRequest) this.reader?.invalidate?.(target.fileId);
       // Keep an intent through deferred edits, until this editor confirms saving.
       this.queue.defer(this,()=>this.drainEditor());
       try {

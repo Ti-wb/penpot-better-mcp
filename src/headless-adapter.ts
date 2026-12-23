@@ -33,6 +33,8 @@ interface Editor {
 
 export class HeadlessAdapter implements DesignAdapter {
   private browser?: Browser;
+  private invalidate?: (fileId:string)=>void;
+  onSaveRequest(invalidate:(fileId:string)=>void) { this.invalidate=invalidate; }
   private context?: BrowserContext;
   private editor?: Editor;
   private client?: Client;
@@ -308,6 +310,7 @@ export class HeadlessAdapter implements DesignAdapter {
     };
     editor.page.on('request', request => {
       if (!editor.lost && isSave(request)) {
+        this.invalidate?.(editor.target.fileId);
         editor.saves.add(request); editor.saveActivity++;
         editor.needsSaveCheck = true; editor.pending = true;
       }

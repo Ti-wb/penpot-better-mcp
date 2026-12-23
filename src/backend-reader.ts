@@ -9,7 +9,8 @@ import { Diagnostics } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 
 export const readOptionsSchema = z.object({
-  view: z.enum(['summary', 'shapes']).default('summary'),
+  view: z.enum(['summary', 'shapes', 'stats', 'tokens', 'page', 'subtree']).default('summary'),
+  objectId: z.string().uuid().toLowerCase().optional(),
   pageId: z.string().uuid().transform(v => v.toLowerCase()).optional(),
   shapeIds: z.array(z.string().uuid().transform(v => v.toLowerCase())).min(1).max(200).optional(),
   fields: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/).max(64)).min(1).max(32).optional(),
@@ -21,6 +22,8 @@ export type ReadOptions = z.input<typeof readOptionsSchema>;
 const identifier = z.string().uuid().toLowerCase();
 export const listOptionsSchema = z.object({
   teamId: identifier.optional(),
+  searchFiles: z.boolean().optional(),
+  query: z.string().trim().min(1).max(200).optional(),
   projectId: identifier.optional(),
   offset: readOptionsSchema.shape.offset,
   limit: z.number().int().min(1).max(200).default(100),
@@ -33,7 +36,7 @@ export interface SavedDocumentReader {
   invalidate?(fileId:string):void;
   clear(): void;
 }
-type ReadCommand = 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
+type ReadCommand = 'search-files' | 'get-file-stats' | 'get-file-tokens' | 'get-page' | 'get-profile' | 'get-file' | 'get-teams' | 'get-projects' | 'get-project-files';
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
@@ -152,6 +155,8 @@ export class BackendReader implements SavedDocumentReader {
         await response.body?.cancel();
         this.diagnostics.count('cacheRevalidations'); entry = cached;
       } else {
+        if (response.status === 204 && command==='get-page') throw new GatewayError('INVALID_PAGE','Unable to find this page.');
+        if (response.status === 204 && command==='get-file-tokens') return decode(Buffer.from('null'),'');
         if (response.status !== 200) {
           await response.body?.cancel();
           if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session has expired. Renew the local login.');
@@ -163,6 +168,7 @@ export class BackendReader implements SavedDocumentReader {
           await response.body?.cancel(); incompatible();
         }
         const raw = await this.download(response);
+        this.diagnostics.bytes(raw.length);
         entry = {raw, etag: response.headers.get('etag') || '', snapshotId: createHash('sha256').update(raw).digest('hex')};
       }
       const result = decode(entry.raw, entry.snapshotId);
@@ -173,7 +179,8 @@ export class BackendReader implements SavedDocumentReader {
       }
       return result;
     } catch (error) {
-      if (fileId) this.remove(fileId);
+      const deniedFile = fileId ?? params.fileId ?? (command==='get-file-stats' ? params.id : undefined);
+      if (deniedFile) this.remove(deniedFile);
       if (error instanceof GatewayError) throw error;
       if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) throw new GatewayError('READ_TIMEOUT', 'The backend read timed out; retrying this read is safe.');
       throw new GatewayError('BACKEND_UNAVAILABLE', 'Cannot read from the configured Penpot backend. Check connectivity and the local session.');
@@ -191,7 +198,11 @@ export class BackendReader implements SavedDocumentReader {
     if (!parsed.success || (parsed.data.projectId && !parsed.data.teamId)) {
       throw new GatewayError('INVALID_LIST', 'Supply teamId before projectId and check IDs and pagination.');
     }
-    const {teamId, projectId, offset, limit} = parsed.data;
+    const {teamId, projectId, offset, limit, query} = parsed.data;
+    if (parsed.data.searchFiles) {
+      if (!teamId || projectId || !query) throw new GatewayError('INVALID_LIST','To search across a team, pass teamId and query without projectId.');
+      return this.bounded(()=>this.diagnostics.span('backendMs',()=>this.search(teamId,query,offset,limit)));
+    }
     const kind = projectId ? 'files' : teamId ? 'projects' : 'teams';
     const command = projectId ? 'get-project-files' : teamId ? 'get-projects' : 'get-teams';
     const params: Record<string,string> = projectId ? {projectId} : teamId ? {teamId} : {};
@@ -205,11 +216,10 @@ export class BackendReader implements SavedDocumentReader {
         if (!object(entry) || typeof entry.id !== 'string' || !identifier.safeParse(entry.id).success || typeof entry.name !== 'string') incompatible();
         if (entry.deletedAt) continue;
         if ((teamId && entry.teamId !== teamId) || (projectId && entry.projectId !== projectId)) incompatible();
+        if (query && !entry.name.toLowerCase().includes(query.toLowerCase())) continue;
         const item = {id: entry.id, name: entry.name};
         if (projectId && teamId) {
-          const url = new URL(this.config.baseUrl);
-          url.hash = '/workspace?' + new URLSearchParams({'team-id': teamId, 'file-id': item.id});
-          items.push({...item, url: url.href});
+          items.push({...item, url: this.workspaceLink(teamId,item.id)});
         } else items.push(item);
       }
       items.sort((a,b) => a.id.localeCompare(b.id));
@@ -217,11 +227,72 @@ export class BackendReader implements SavedDocumentReader {
         nextOffset:offset + limit < items.length ? offset + limit : null, items:items.slice(offset,offset + limit)});
     })));
   }
+  private workspaceLink(teamId:string,fileId:string) {
+    const url=new URL(this.config.baseUrl);
+    url.hash='/workspace?'+new URLSearchParams({'team-id':teamId,'file-id':fileId});
+    return url.href;
+  }
+  private async search(teamId:string,query:string,offset:number,limit:number) {
+    const entries=(raw:Buffer)=>{
+      const values=parseJson(raw);
+      if (!Array.isArray(values)) incompatible();
+      return values.map(entry=>{
+        if (!object(entry) || typeof entry.name!=='string' || typeof entry.id!=='string' || !identifier.safeParse(entry.id).success) incompatible();
+        return {id:entry.id,name:entry.name,projectId:entry.projectId,teamId:entry.teamId,deleted:!!entry.deletedAt};
+      }).filter(entry=>!entry.deleted);
+    };
+    const team=(await this.request('get-teams',{},entries)).find(t=>t.id===teamId);
+    if (!team) throw new GatewayError('DOCUMENT_UNAVAILABLE','Choose an accessible team.');
+    const projects=await this.request('get-projects',{teamId},entries);
+    const names=new Map(projects.filter(p=>p.teamId===teamId).map(p=>[p.id,p.name]));
+    const files=await this.request('search-files',{teamId,searchTerm:query},entries);
+    const items=files.flatMap(({name,id,projectId})=>{
+      if (typeof projectId!=='string' || !names.has(projectId)) return [];
+      return [{id,name,projectId,path:[team.name,names.get(projectId),name],url:this.workspaceLink(teamId,id)}];
+    }).sort((a,b)=>a.id.localeCompare(b.id));
+    return outputJson({source:'backend',kind:'files',teamId,total:items.length,offset,
+      nextOffset:offset+limit<items.length?offset+limit:null,items:items.slice(offset,offset+limit)});
+  }
   async read(target: DocumentTarget, input: ReadOptions = {}): Promise<CallToolResult> {
     const parsed = readOptionsSchema.safeParse(input);
     if (!parsed.success) throw new GatewayError('INVALID_READ', 'Invalid read options. Check page/shape IDs, fields, pagination and snapshotId.');
     const options = parsed.data;
-    return this.bounded(() => this.readSelected(target, options));
+    const {view,objectId}=options;
+    if (view==='subtree' ? !objectId || !(options.pageId ?? target.pageId) : !!objectId)
+      throw new GatewayError('INVALID_READ','Only subtree accepts objectId. Supply both a page and object ID for it.');
+    if (view==='summary' || view==='shapes') return this.bounded(() => this.readSelected(target, options));
+    if (options.snapshotId || options.offset || options.limit!==100 || options.shapeIds || options.fields ||
+        (options.pageId && (view==='stats'||view==='tokens')))
+      throw new GatewayError('INVALID_READ','Use summary or shapes for snapshot checks, fields and pagination. Stats and tokens apply to the whole file.');
+    return this.bounded(()=>this.diagnostics.span('backendMs',()=>this.partial(target,options)));
+  }
+
+  // These official responses do not identify a complete versioned file.
+  // Always read afresh. Never combine them with a cached file or return a snapshotId.
+  private async partial(target:DocumentTarget, options:z.output<typeof readOptionsSchema>) {
+    const fileId=target.fileId, {view,objectId}=options;
+    const base={source:'backend',consistency:'saved',view,fileId};
+    if (view==='stats') return this.request('get-file-stats',{id:fileId},raw=>{
+      const stats=parseJson(raw);
+      if (!object(stats) || stats.fileId!==fileId || !Number.isSafeInteger(stats.pageCount) || !object(stats.shapeCounts)) incompatible();
+      return outputJson({...base,stats});
+    });
+    if (view==='tokens') return this.request('get-file-tokens',{fileId},raw=>{
+      const tokens=parseJson(raw);
+      if (tokens!==null && !object(tokens)) incompatible();
+      return outputJson({...base,tokens});
+    });
+    const pageId=options.pageId ?? target.pageId;
+    return this.request('get-page',{fileId,...(pageId?{pageId}:{}),...(objectId?{objectId}:{})},raw=>{
+      const page=parseJson(raw);
+      if (!object(page) || typeof page.name!=='string' || !identifier.safeParse(page.id).success ||
+          (pageId && page.id!==pageId) || !object(page.objects)) incompatible();
+      if (objectId && !Object.hasOwn(page.objects,objectId))
+        throw new GatewayError('OBJECT_NOT_FOUND','This object is not present on the requested page.');
+      for (const [id,shape] of Object.entries(page.objects))
+        if (!object(shape) || shape.id!==id) incompatible();
+      return outputJson({...base,objectId,page:{id:page.id,name:page.name,objects:page.objects}});
+    });
   }
   private async readSelected(target: DocumentTarget, options: z.output<typeof readOptionsSchema>): Promise<CallToolResult> {
     // Omitting features asks Penpot to resolve pointer/objects maps on the server.

@@ -205,3 +205,43 @@ test('a subpath scopes RPC calls, path cookies and generated links together', as
     assert.equal(data(await reader.list({teamId:id(0),projectId:id(2)})).items[0].url,url().replace(base+'/',root));
   }finally{await f.close();}
 });
+
+test('selective reads are scoped, fresh and cannot masquerade as snapshots',async()=>{
+  const log:string[]=[];
+  const fileId=target.fileId,objectId=id(10);
+  const f=await fixture(async(input,init)=>{
+    const command=new URL(String(input)).pathname.split('/').at(-1)!;
+    const args=JSON.parse(String(init?.body));
+    assert(!new Headers(init?.headers).has('if-none-match'));
+    log.push(command);
+    if(command==='get-file')return response();
+    if(command==='get-file-stats'){
+      assert.deepEqual(args,{id:fileId});
+      return Response.json({fileId,pageCount:1,shapeCounts:{rect:3}});
+    }
+    if(command==='get-file-tokens'){
+      assert.deepEqual(args,{fileId});
+      return log.length===2?new Response(null,{status:204}):Response.json({palette:{red:{$value:'#f00'}}});
+    }
+    assert.equal(command,'get-page');
+    assert.deepEqual(args,{fileId,pageId,objectId});
+    if(log.length===6)return new Response(null,{status:403});
+    return Response.json({id:pageId,name:'Page',objects:{[objectId]:{id:objectId,type:'text'}}});
+  });
+  try{
+    const stats=data(await f.reader.read(target,{view:'stats'}));
+    assert.equal(stats.stats.pageCount,1);assert(!('snapshotId' in stats));
+    assert.equal(data(await f.reader.read(target,{view:'tokens'})).tokens,null);
+    assert.equal(data(await f.reader.read(target,{view:'tokens'})).tokens.palette.red.$value,'#f00');
+    const subtree={view:'subtree' as const,pageId,objectId};
+    const one=data(await f.reader.read(target,subtree));
+    assert.equal(one.page.objects[objectId].type,'text');
+    const {snapshotId}=data(await f.reader.read(target));
+    await assert.rejects(f.reader.read(target,{...subtree,snapshotId}),code('INVALID_READ'));
+    await assert.rejects(f.reader.read(target,{view:'tokens',offset:1}),code('INVALID_READ'));
+    await assert.rejects(f.reader.read(target,{view:'subtree',objectId}),code('INVALID_READ'));
+    await assert.rejects(f.reader.read(target,subtree),code('DOCUMENT_UNAVAILABLE'));
+    await f.reader.read(target); // An access failure also drops the cached full file.
+    assert.equal(log.length,7);
+  }finally{await f.close();}
+});

@@ -19,12 +19,12 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
   };
   const handle = { documentHandle: z.string().uuid() };
   if (gateway.list) server.registerTool('list_documents', {
-    description: 'Find accessible Penpot editor URLs without opening a browser. Omit IDs to list teams. Pass teamId for active projects, then teamId and projectId for files. Use items[].url with read_document or open_document. Each call reads one current list. Follow nextOffset until null.',
+    description: 'Find accessible Penpot editor URLs without opening a browser. Omit IDs to list teams. Pass teamId for active projects, then teamId and projectId for files. Use items[].url with read_document or open_document. Use query to filter names within this list. Pass teamId, query and searchFiles=true for cross-project file search. Use path to disambiguate matches. Follow nextOffset until null.',
     inputSchema: listOptionsSchema.shape,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, safe(args => gateway.list!(args)));
   if (gateway.read) server.registerTool('read_document', {
-    description: 'Read saved Penpot data directly over HTTP without opening a browser or document handle. Use summary for file/pages/counts, or shapes for paginated raw backend fields (camelCase; frame means Plugin board). pageId defaults to the URL page or first page. Select fields such as content, fills, strokes or layout; id is always included. Reuse snapshotId while paging to detect edits. Waits for earlier writes in this gateway; other editors\' unsaved changes are unavailable. Every call revalidates access with Penpot. SVG/PNG, layout computation and Plugin JavaScript still need browser tools.',
+    description: 'Read saved Penpot data directly over HTTP without opening a browser or document handle. Use summary for file/pages/counts, or shapes for paginated raw backend fields (camelCase; frame means Plugin board). pageId defaults to the URL page or first page. For smaller unversioned reads use stats (whole-file counts), tokens (DTCG or null), page (one page), subtree (requires page and objectId). Use only summary/shapes for version checks. For shapes select fields such as content, fills, strokes or layout; id is always included. Reuse snapshotId while paging to detect edits. Waits for earlier writes in this gateway; other editors\' unsaved changes are unavailable. Every call revalidates access with Penpot. SVG/PNG, layout computation and Plugin JavaScript still need browser tools.',
     inputSchema: { url: z.string().max(4096), ...readOptionsSchema.shape },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, safe(({url, ...options}) => gateway.read!(url, options)));
