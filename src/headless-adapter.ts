@@ -503,10 +503,14 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     return result;
   }
 
-  async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait') {
+  async prepareExecution(target: DocumentTarget) {
     this.assertCertain(target);
     await this.activate(target, false);
     this.assertCertain(target);
+  }
+
+  async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait') {
+    await this.prepareExecution(target);
     const editor = this.editor!;
     const previous = { pending:editor.pending, needsSaveCheck:editor.needsSaveCheck };
     editor.needsSaveCheck = true; editor.pending = true;

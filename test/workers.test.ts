@@ -226,3 +226,58 @@ test('failed shutdown keeps the unsaved file recoverable and discards successful
   await g.execute(a,'recover');await g.open(url(2));
   adapter.close=close;await g.shutdown();assert.equal(f.live.size,0);
 });
+
+test('queued edits can be inspected and cancelled but dispatched scripts stay live',async()=>{
+  const f=fixture(),g=f.gateway,started=gate(),release=gate();
+  const a=(await g.open(url(1))).documentHandle!;
+  const adapter=f.adapters.get(id(1))!,exec=adapter.execute;
+  adapter.execute=async(...args)=>{started.resolve();await release.promise;return exec(...args);};
+  try {
+    const first=g.execute(a,'a','wait',{queueId:id(1)});
+    await started.promise;
+    const second=g.execute(a,'b','wait',{queueId:id(2)});
+    assert.deepEqual(g.queued(a,id(2),false),{state:'waiting',ahead:1});
+    assert.throws(()=>g.queued(a,id(1),true),{code:'ALREADY_DISPATCHED'});
+    await assert.rejects(g.execute(a,'b','wait',{queueId:id(2)}),{code:'ALREADY_QUEUED'});
+    assert.deepEqual(g.queued(a,id(2),true),{cancelled:true});
+    release.resolve();await first;await assert.rejects(second,{code:'CANCELLED'});
+    assert.equal(g.queued(a,id(2),false).state,'absent');
+    assert.equal(f.executions.length,1);
+  }finally{release.resolve();await g.shutdown();}
+});
+
+test('saved reads do not keep an editor resident',async()=>{
+  const f=fixture(1,40),g=f.gateway;
+  const handle=(await g.open(url(1))).documentHandle!;
+  try{
+    const worker=g['workers'].values().next().value!.worker;
+    for(let i=0;i<20 && f.live.size;i++){
+      await delay(10);
+      await worker.readSaved(async()=>true);
+    }
+    assert.equal(f.live.size,0);
+    await g.execute(handle,'after idle');
+    assert.equal(f.live.size,1);
+  }finally{await g.shutdown();}
+});
+
+test('version checks run inside the file queue after the previous save, including for different handles',async()=>{
+  let version='a'.repeat(64),writes=0,saved=false;
+  const adapter:DesignAdapter={hasResources:false,open:async()=>ok,openPage:async()=>ok,
+    execute:async()=>{writes++;saved=false;return ok;},flushPending:async()=>{if(writes){saved=true;version='b'.repeat(64);}},
+    flush:async()=>ok,exportShape:async()=>ok,documentation:async()=>ok,release(){},close:async()=>{}};
+  const g=new Gateway(()=>adapter,base,600000,undefined,1,{
+    clear(){},read:async(_target,opts)=>{
+      if(writes)assert(saved);
+      if(opts?.snapshotId!==version)throw new GatewayError('SNAPSHOT_CHANGED','stale');
+      return {content:[{type:'text',text:JSON.stringify({snapshotId:version})}]};
+    }
+  });
+  try{
+    const a=(await g.open(url(1))).documentHandle!,b=(await g.open(url(1))).documentHandle!;
+    const options={expectedSnapshotId:version};
+    const first=g.execute(a,'a','deferred',options),second=g.execute(b,'b','wait',options);
+    await first;await assert.rejects(second,{code:'WRITE_CONFLICT',outcomeUnknown:false});
+    assert.equal(writes,1);
+  }finally{await g.shutdown();}
+});

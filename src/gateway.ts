@@ -1,3 +1,4 @@
+import { type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
 import { parseDocument } from './document.js';
@@ -9,6 +10,7 @@ import type { ListOptions, ReadOptions, SavedDocumentReader } from './backend-re
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
+  queued?: (handle: string, queueId:string, cancel:boolean) => unknown;
   status?: (url?: string) => Promise<Record<string,unknown>>;
 };
 interface Entry { fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
@@ -44,7 +46,7 @@ export class Gateway implements GatewayApi {
   private create(fileId: string): Entry {
     const adapter = this.adapter(fileId);
     const entry = { fileId, adapter, pending: 0, worker: new DocumentWorker(adapter, this.baseUrl, this.idleMs, this.diagnostics,
-      this.pool.register(() => adapter.close(), () => adapter.hasResources)) };
+      this.pool.register(() => adapter.close(), () => adapter.hasResources), undefined, this.reader) };
     this.workers.set(fileId, entry); return entry;
   }
   private reject<T>(operation: Operation, error: unknown): Promise<T> {
@@ -113,7 +115,13 @@ export class Gateway implements GatewayApi {
     }));
   }
   inspect(handle: string) { return this.dispatch('inspect_document', () => this.target(handle), e => e.worker.inspect(handle)); }
-  execute(handle: string, code: string, save: SaveMode = 'wait') { return this.dispatch('execute_code', () => this.target(handle), e => e.worker.execute(handle, code, save)); }
+  execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
+    return this.dispatch('execute_code', () => this.target(handle), e => e.worker.execute(handle, code, save, options));
+  }
+  queued(handle:string, queueId:string, cancel:boolean) {
+    const queue=this.target(handle).worker.queue;
+    return cancel ? queue.cancel(queueId) : queue.status(queueId);
+  }
   flush(handle: string) { return this.dispatch('flush_document', () => this.target(handle), e => e.worker.flush(handle)); }
   export(handle: string, args: ExportOptions) { return this.dispatch('export_shape', () => this.target(handle), e => e.worker.export(handle, args)); }
   closeDocument(handle: string) {

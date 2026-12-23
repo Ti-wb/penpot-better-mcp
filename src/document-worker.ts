@@ -1,3 +1,5 @@
+import { checkCancelled, FileQueue, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
+import type { SavedDocumentReader } from './backend-reader.js';
 import { randomUUID } from 'node:crypto';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { parseDocument, targetPage, type DocumentTarget } from './document.js';
@@ -8,29 +10,36 @@ import type { WorkerScheduler } from './worker-pool.js';
 /** A single file's serial execution and persistence boundary. */
 export class DocumentWorker {
   private readonly documents = new Map<string, DocumentTarget>();
-  private queue: Promise<unknown> = Promise.resolve();
+  private last: Promise<void> = Promise.resolve();
   private pending = 0;
   private idle?: NodeJS.Timeout;
   private stopping = false;
-  constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler) {}
+  constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
+    readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader) {}
   get documentCount() { return this.documents.size; }
 
   private async closeAdapter() { await this.adapter.close(); this.scheduler?.closed(); }
 
-  private serial<T>(operation: Operation, task: () => Promise<T>): Promise<T> {
+  private serial<T>(operation: Operation, task: () => Promise<T>, job?: QueuedEdit): Promise<T> {
     if (this.stopping) return Promise.reject(new GatewayError('SHUTTING_DOWN', 'The worker is shutting down.'));
-    if (this.pending >= 32) { this.diagnostics.busy(operation, this.pending); return Promise.reject(new GatewayError('BUSY', 'The worker queue is full; retry later.')); }
-    const queuedAt = performance.now(), queuedAhead = this.pending;
-    clearTimeout(this.idle); this.pending++;
-    const result = this.queue.then(async () => {
-      try { return await this.diagnostics.run(operation, queuedAt, queuedAhead, () => this.scheduler ? this.scheduler.run(operation, task) : task(), this.scheduler?.id); }
-      finally {
-        this.pending--;
-        this.scheduleIdle();
+    if (this.queue.size >= 32) { this.diagnostics.busy(operation, this.queue.size); return Promise.reject(new GatewayError('BUSY', 'The worker queue is full; retry later.')); }
+    if (job?.id && this.queue.status(job.id).state !== 'absent')
+      return Promise.reject(new GatewayError('ALREADY_QUEUED','Choose a unique queueId. This ID is already active for the file.'));
+    const queuedAt = performance.now(), queuedAhead = this.queue.size;
+    const usesEditor = operation !== 'read_document';
+    if (usesEditor) { clearTimeout(this.idle); this.pending++; }
+    const result = this.queue.enqueue(async () => {
+      try {
+        if (job) checkCancelled(job);
+        return await this.diagnostics.run(operation, queuedAt, queuedAhead,
+          () => this.scheduler ? this.scheduler.run(operation, task) : task(), this.scheduler?.id);
       }
-    });
+      finally {
+        if (usesEditor) { this.pending--; this.scheduleIdle(); }
+      }
+    },job);
     // Do not retain the last potentially large response in every idle worker.
-    this.queue = result.then(() => {}, () => {});
+    this.last = result.then(() => {}, () => {});
     return result;
   }
   private scheduleIdle() {
@@ -38,7 +47,7 @@ export class DocumentWorker {
     clearTimeout(this.idle);
     this.idle = setTimeout(() => {
       this.idle = undefined;
-      this.queue = this.queue.then(() => this.diagnostics.run('idle_reclaim', performance.now(), 0,
+      this.last = this.queue.enqueue(() => this.diagnostics.run('idle_reclaim', performance.now(), 0,
         () => this.scheduler ? this.scheduler.close(() => this.closeAdapter()) : this.closeAdapter(), this.scheduler?.id))
         .catch(() => {
           // A live editor with unconfirmed saves stays open. Recheck next idle
@@ -76,7 +85,33 @@ export class DocumentWorker {
       } catch (error) { this.adapter.release(target); throw error; }
     });
   }
-  execute(handle: string, code: string, save: SaveMode = 'wait') { return this.serial('execute_code', () => this.adapter.execute(this.target(handle), code, save)); }
+  execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
+    const job: QueuedEdit = {state:'waiting',id:options.queueId,signal:options.signal};
+    return this.serial('execute_code', async () => {
+      const target = this.target(handle);
+      checkCancelled(job);
+      if (options.expectedSnapshotId === undefined) await this.adapter.prepareExecution?.(target);
+      else {
+        if (!this.reader) throw new GatewayError('READ_UNAVAILABLE','Cannot verify the saved version. No script ran.');
+        await this.adapter.flushPending();
+        // Load the correct page before the final version check, even after eviction.
+        await this.adapter.prepareExecution?.(target);
+        try {
+          const result = await this.reader.read(target,{snapshotId:options.expectedSnapshotId});
+          const first = result.content[0];
+          if (result.isError || first?.type !== 'text' || JSON.parse(first.text).snapshotId !== options.expectedSnapshotId)
+            throw new GatewayError('SNAPSHOT_CHANGED','Unable to verify the saved snapshot.');
+        } catch (error) {
+          if (error instanceof GatewayError && error.code==='SNAPSHOT_CHANGED')
+            throw new GatewayError('WRITE_CONFLICT','The saved design changed. No script ran. Read the affected objects again and compare before editing.');
+          throw error;
+        }
+      }
+      checkCancelled(job);
+      job.state='dispatched';
+      return this.adapter.execute(target,code,save);
+    },job);
+  }
   flush(handle: string) { return this.serial('flush_document', () => this.adapter.flush(this.target(handle))); }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
@@ -91,7 +126,7 @@ export class DocumentWorker {
   }
   async shutdown() {
     this.stopping = true;
-    clearTimeout(this.idle); await this.queue; clearTimeout(this.idle);
+    clearTimeout(this.idle); await this.last; clearTimeout(this.idle);
     try {
       await this.diagnostics.run('shutdown', performance.now(), 0,
         () => this.scheduler ? this.scheduler.close(() => this.closeAdapter()) : this.closeAdapter(), this.scheduler?.id);

@@ -74,9 +74,14 @@ try {
   assert.deepEqual(await backendScan(),expected);check(`${count} shape fields and IDs match the live Plugin API`);
   const first=expected[0];const snap=await tool('read_document',{url});
   const writeReadStart=performance.now();
-  const write=execute(`const s=penpotUtils.findShapeById(${JSON.stringify(first.id)});s.x+=1;return s.x;`);
+  const write=tool('execute_code',{documentHandle:handle,save:'deferred',expectedSnapshotId:snap.snapshotId,
+    code:`const s=penpotUtils.findShapeById(${JSON.stringify(first.id)});s.x+=1;return s.x;`}).then(r=>r.result);
   const read=tool('read_document',{url,view:'shapes',pageId,shapeIds:[first.id],fields});
   assert.equal((await read).shapes[0].x,await write);first.x+=1;report.metrics.deferredWriteThenReadMs=+(performance.now()-writeReadStart).toFixed(2);
+  const conflict=await client.callTool({name:'execute_code',arguments:{documentHandle:handle,
+    code:'throw Error("stale script must not run");',expectedSnapshotId:snap.snapshotId}});
+  assert(conflict.isError);assert.equal(JSON.parse((conflict.content as any)[0].text).code,'WRITE_CONFLICT');
+  check('snapshot preconditions allow one edit and reject the stale script before dispatch');
   const stale=await client.callTool({name:'read_document',arguments:{url,snapshotId:snap.snapshotId}});assert(stale.isError);assert.equal(JSON.parse((stale.content as any)[0].text).code,'SNAPSHOT_CHANGED');
   check('deferred writes save before backend reads, invalidate cache and reject old pagination snapshots');
   temporaryPage=await execute(`const p=penpot.createPage();p.name=${JSON.stringify(prefix+'page')};return p.id;`);

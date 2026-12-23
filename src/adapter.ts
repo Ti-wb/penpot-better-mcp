@@ -12,6 +12,7 @@ export interface DesignAdapter {
   checkUpstream?(): Promise<void>;
   open(target: DocumentTarget): Promise<CallToolResult>;
   openPage(source: DocumentTarget, target: DocumentTarget): Promise<CallToolResult>;
+  prepareExecution?(target: DocumentTarget): Promise<void>;
   execute(target: DocumentTarget, code: string, save?: SaveMode): Promise<CallToolResult>;
   flush(target: DocumentTarget): Promise<CallToolResult>;
   /** Confirm active work without activating another target; retire a lost worker. */
