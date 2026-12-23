@@ -3,6 +3,10 @@ import { ask } from './prompt.js';
 
 async function main() {
   if (!process.env.GATEWAY_CONTROL_SOCKET) throw new Error('The local control socket is not configured.');
+  if (process.argv[2]==='refresh') {
+    await control({action:'refresh'});
+    return;
+  }
   if (process.argv[2]==='drain') {
     await control({action:'drain'});
     console.log('Gateway drained. All active editors closed.');

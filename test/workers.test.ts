@@ -331,3 +331,18 @@ test('low memory reclaims idle editors before admitting a browser and still perm
   await b.close(async()=>{});
   await assert.rejects(c.run('open_document',open),{code:'MEMORY_PRESSURE'});
 });
+
+test('deauthorizing a client closes only its handles after pending work drains',async()=>{
+  const f=fixture(),g=f.gateway;
+  try{
+    const first=(await clientContext.run('one',()=>g.open(url(1)))).documentHandle!;
+    const second=(await clientContext.run('two',()=>g.open(url(2)))).documentHandle!;
+    const active=clientContext.run('one',()=>g.execute(first,'edit'));
+    await Promise.all([active,g.releaseDisabled(new Set(['two']))]);
+    assert.equal(f.counts.get(id(1)),1);
+    assert(!f.live.has(id(1)));
+    await assert.rejects(clientContext.run('one',()=>g.inspect(first)),{code:'UNKNOWN_DOCUMENT'});
+    await clientContext.run('two',()=>g.execute(second,'edit'));
+    assert.equal(f.counts.get(id(2)),1);
+  }finally{await g.shutdown();}
+});

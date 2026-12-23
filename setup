@@ -53,7 +53,9 @@ fi
 if [[ ! -f .env ]] || ! grep -q '^LOCAL_UID=' .env; then export LOCAL_UID="$(id -u)"; fi
 if [[ ! -f .env ]] || ! grep -q '^LOCAL_GID=' .env; then export LOCAL_GID="$(id -g)"; fi
 export GATEWAY_ACCESS_FILE=/app/.state/clients.json
-compose() { docker compose -f compose.yaml "$@"; }
+layout=compose.yaml
+if [[ -f .state/current-compose.yaml ]]; then layout=.state/current-compose.yaml; fi
+compose() { docker compose --project-directory "$PWD" -f "$layout" "$@"; }
 admin() {
   local args=()
   if [[ ! -t 0 || ! -t 1 ]]; then args+=(-T); fi
@@ -86,11 +88,17 @@ prepare_image() {
   else fail "Missing server-image.id or Dockerfile. Extract the entire release."; fi
   pin "$id"
   printf '%s\n' "$id" >.state/candidate-image
+  cp compose.yaml .state/candidate-compose.yaml
 }
 activate() {
   local id
   id=$(<.state/candidate-image)
-  if [[ -f .state/image && $(<.state/image) != "$id" ]]; then cp .state/image .state/previous-image; fi
+  if [[ -f .state/image ]]; then
+    cp .state/image .state/previous-image
+    cp "${previous_layout:-$layout}" .state/previous-compose.yaml
+  fi
+  mv .state/candidate-compose.yaml .state/current-compose.yaml
+  layout=.state/current-compose.yaml
   mv .state/candidate-image .state/image
 }
 if [[ -f .state/image ]]; then pin "$(<.state/image)"
@@ -198,26 +206,46 @@ case "$action" in
     read -r link
     printf '%s' "$link" | endpoint test "$client"
     exit ;;
-  clients|add|revoke|read-only|export) admin "$action" "$client"; exit ;;
+  clients|add|export) admin "$action" "$client"; exit ;;
+  revoke|read-only)
+    admin "$action" "$client"
+    if [[ -n "$(compose ps -q --status running gateway)" ]]; then
+      compose exec -T gateway node dist/operator.js refresh || fail "Access changed. Check pending saves before closing the previous editor."
+    fi
+    exit ;;
   enable-edit)
-    compose up -d --wait upstream
+    compose up -d --wait --no-recreate upstream
     admin enable-edit "$client"
     touch .state/edit-enabled
     exit ;;
   stop) stop_gateway; compose stop upstream; exit ;;
-  start) start_server; exit ;;
+  start)
+    if [[ -n "$(compose ps -q --status running gateway)" ]]; then echo 'Gateway is already running.'
+    else start_server; fi
+    exit ;;
   upgrade|rollback)
     [[ -f .state/clients.json ]] || fail "Run ./setup first."
     if [[ "$action" == rollback ]]; then
       [[ -f .state/previous-image ]] || fail "No previous image."
       cp .state/previous-image .state/candidate-image
+      if [[ -f .state/previous-compose.yaml ]]; then cp .state/previous-compose.yaml .state/candidate-compose.yaml
+      else cp "$layout" .state/candidate-compose.yaml; fi
       pin "$(<.state/candidate-image)"
     else prepare_image; fi
-    if [[ $(<.state/image) == "$(<.state/candidate-image)" ]]; then echo 'Already up to date.'; exit 0; fi
+    if [[ $(<.state/image) == "$(<.state/candidate-image)" ]] && cmp -s "$layout" .state/candidate-compose.yaml; then
+      echo 'Already up to date.'
+      exit 0
+    fi
+    previous_layout=$layout
+    layout=.state/candidate-compose.yaml
+    compose config --quiet
+    layout=$previous_layout
     stop_gateway
+    layout=.state/candidate-compose.yaml
     if ! start_server || ! endpoint status "$client"; then
       echo 'Upgrade failed. Restoring the previous gateway.' >&2
       stop_gateway
+      layout=$previous_layout
       pin "$(<.state/image)"
       start_server
       exit 1
@@ -237,12 +265,15 @@ case "$action" in
         fail "Resolve paused files with ./setup recover before switching accounts."
       fi
       backup=$(mktemp -d .state/previous-login.XXXXXXXX)
-      cp .state/session.json .state/clients.json "$backup/"
+      if [[ -f .state/session.json ]]; then cp .state/session.json "$backup/"; fi
+      cp .state/clients.json "$backup/"
       mv .state/next-session .state/session.json
       mv .state/next-clients .state/clients.json
       if ! start_server || ! endpoint status "$client"; then
         stop_gateway
-        cp "$backup"/{session,clients}.json .state/
+        if [[ -f "$backup/session.json" ]]; then cp "$backup/session.json" .state/
+        else unlink .state/session.json; fi
+        cp "$backup/clients.json" .state/
         start_server
         fail "Could not verify new login. Restored previous login."
       fi
@@ -253,7 +284,7 @@ case "$action" in
         compose stop upstream
         printf 'Old credentials revoked. Private backup • %s\n' "$backup"
       else
-        unlink "$backup/session.json"
+        if [[ -f "$backup/session.json" ]]; then unlink "$backup/session.json"; fi
         unlink "$backup/clients.json"
         rmdir "$backup"
       fi

@@ -75,7 +75,7 @@ try {
       const closed=await gateway.closeDocument(handle!);handle=undefined;
       assert.equal(closed.browserReleased,true);assert.equal(closed.remainingHandles,0);
     } else {
-      await until(async()=>!browser.isConnected());await gateway['queue'];
+      await until(async()=>!browser.isConnected());await gateway.queue.settled();
       assert(events.some(e=>e.event==='request'&&e.operation==='idle_reclaim'&&e.outcome==='ok'));
     }
     await until(()=>gone(after.pids));assert(!browser.isConnected());assert.equal(adapter['browser'],undefined);assert.equal(adapter['sockets'].size,0);

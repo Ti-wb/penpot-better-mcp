@@ -26,7 +26,9 @@ test('durable intent survives a crash, contains no design data and can only be c
   assert.deepEqual(Object.keys(data).sort(),['at','id','reason']);
   assert.equal((await stat(join(dir,path))).mode & 0o777,0o600);
   await assert.rejects(new RecoveryJournal(site,dir).begin(file,{}),{code:'RECOVERY_REQUIRED'});
+  await assert.rejects(new RecoveryJournal(site,dir).assertManagementReady(),{code:'RECOVERY_REQUIRED'});
   await journal.confirmed(file,owner);
+  await journal.assertManagementReady();
   assert.deepEqual(await readdir(dir),[]);
 });
 

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { GatewayError } from './errors.js';
@@ -42,6 +42,16 @@ export class RecoveryJournal {
     if(recovery) throw new GatewayError('RECOVERY_REQUIRED',
       'Editing is paused. Read the saved design, compare the affected objects and ask the server owner to run ./setup recover after reviewing the result. Do not replay the previous script.',
       true,{recovery});
+  }
+
+  async assertManagementReady() {
+    // Called under the global barrier after every editor has been flushed.
+    const records=this.directory ? await readdir(this.directory).catch(error=>{
+      if(error.code==='ENOENT')return [];
+      throw new GatewayError('RECOVERY_UNAVAILABLE','Cannot verify recovery storage.');
+    }) : [];
+    if (this.blocked.size || records.some(name=>/^[0-9a-f]{64}\.json$/.test(name)))
+      throw new GatewayError('RECOVERY_REQUIRED','Management is paused while a file needs review. Resolve pending files with ./setup recover.');
   }
 
   async begin(file: string, owner:object) {

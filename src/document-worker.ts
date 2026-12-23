@@ -146,7 +146,6 @@ export class DocumentWorker {
         }
       }
       checkCancelled(job);
-      job.state='dispatched';
       await this.recovery?.journal.begin(target.fileId,this);
       // For unobserved edits the next request still requires Penpot to
       // reauthorize and accept the ETag. There is no offline cache hit.
@@ -154,6 +153,8 @@ export class DocumentWorker {
       // Keep an intent through deferred edits, until this editor confirms saving.
       this.queue.defer(this,()=>this.drainEditor());
       try {
+        checkCancelled(job);
+        job.state='dispatched';
         const result=await this.adapter.execute(target,code,save);
         if (save==='wait' && result.isError) await this.savePending();
         else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();

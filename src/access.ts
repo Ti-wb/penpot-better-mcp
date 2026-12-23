@@ -29,11 +29,13 @@ export async function loadPolicy(path: string, site: string): Promise<Policy> {
   return policy;
 }
 
+export const clientKey=(token:string)=>createHash('sha256').update(token).digest('hex');
+
 export function authenticate(header: string, clients: Policy['clients']): Principal | undefined {
   const input = Buffer.from(header);
   for (const { name, role, token } of clients) {
     const expected = Buffer.from('Bearer ' + token);
-    if (expected.length === input.length && timingSafeEqual(input, expected)) return {name, role, key:createHash('sha256').update(token).digest('hex')};
+    if (expected.length === input.length && timingSafeEqual(input, expected)) return {name, role, key:clientKey(token)};
   }
 }
 

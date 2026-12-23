@@ -28,6 +28,7 @@ try {
   compose.name=project;
   delete compose.networks;
   const {gateway,auth} = compose.services;
+  Object.assign(gateway.healthcheck,{interval:'1s',start_period:'2s'});
   // Only the test stack uses host networking to see the fixture's loopback URL.
   for(const service of [gateway,auth]) {delete service.networks;service.network_mode='host';}
   delete gateway.ports;
@@ -63,6 +64,22 @@ try {
   await assert.rejects(client.listTools(undefined,{timeout:5000}),/Connection failed/);
   assert.match(setup('status'),/Browsers • 0/);
   await client.close();
+  // A failed authenticated probe rolls back both the runtime and Compose settings.
+  const original=readFileSync(local('compose.yaml'),'utf8');
+  const bad=JSON.parse(original);
+  bad.services.gateway.environment.PENPOT_BASE_URL='http://127.0.0.1:1';
+  writeFileSync(local('compose.yaml'),JSON.stringify(bad));
+  assert.throws(()=>setup('upgrade'));
+  assert.match(setup('status'),/Saved reads • ok/);
+  assert.equal(readFileSync(local('.state/current-compose.yaml'),'utf8'),original);
+  const changed=JSON.parse(original);
+  changed.services.gateway.environment.PENPOT_MAX_WORKERS='1';
+  writeFileSync(local('compose.yaml'),JSON.stringify(changed));
+  setup('upgrade');
+  assert.equal(readFileSync(local('.state/current-compose.yaml'),'utf8'),JSON.stringify(changed));
+  setup('rollback');
+  assert.equal(readFileSync(local('.state/current-compose.yaml'),'utf8'),original);
+  assert(initial.every((value,i)=>value===snapshot()[i]),'Upgrade changed login, clients or environment');
   assert.match(setup('stop'),/Gateway drained/);
   setup('start');
   assert.match(setup('status'),/Saved reads • ok/);

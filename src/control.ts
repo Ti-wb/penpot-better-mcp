@@ -1,3 +1,5 @@
+import { clientKey, loadPolicy } from './access.js';
+import { loadConfig } from './config.js';
 import { createServer, request } from 'node:http';
 import { chmod, lstat, mkdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -9,6 +11,7 @@ import type { Gateway } from './gateway.js';
 // Container-local operator actions. No TCP listener or AI credential can resume a file.
 const url=z.string().max(4096);
 const command=z.discriminatedUnion('action',[
+  z.object({action:z.literal('refresh')}),
   z.object({action:z.literal('drain')}),
   z.object({action:z.literal('review'),url}),
   z.object({action:z.literal('acknowledge'),url,id:z.string().uuid(),snapshotId:z.string().regex(/^[a-f0-9]{64}$/)}),
@@ -17,6 +20,11 @@ type Command=z.infer<typeof command>;
 
 async function run(gateway:Gateway,input:Command) {
   switch (input.action) {
+    case 'refresh': {
+      const policy=await loadPolicy(process.env.GATEWAY_ACCESS_FILE!,loadConfig().baseUrl);
+      await gateway.releaseDisabled(new Set(policy.clients.filter(c=>c.role==='edit').map(c=>clientKey(c.token))));
+      return {refreshed:true};
+    }
     case 'drain':
       await gateway.shutdown();
       return {drained:true};

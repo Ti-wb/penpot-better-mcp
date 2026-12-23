@@ -27,6 +27,7 @@ export class FileQueue {
   private tail: Promise<void> = Promise.resolve();
   private readonly jobs = new Set<QueuedEdit>();
   get size() { return this.jobs.size; }
+  settled() { return this.tail; }
 
   status(queueId: string) {
     let ahead = 0;

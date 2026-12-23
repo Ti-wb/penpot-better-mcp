@@ -158,6 +158,7 @@ export class Gateway implements GatewayApi {
         await item.disposing;
         if (this.workers.has(item.key)) await item.worker.drainEditor();
       }
+      await this.journal?.assertManagementReady();
       try { return await entry.worker.execute(handle, code, 'wait', options); }
       finally {
         this.reader?.clear();
@@ -229,6 +230,11 @@ export class Gateway implements GatewayApi {
     }));
     const failed=results.find(r=>r.status==='rejected');
     if (failed?.status==='rejected') throw failed.reason;
+  }
+  async releaseDisabled(allowed:Set<string>) {
+    const disabled=(entry:Entry)=>!allowed.has(entry.key.split(':')[0]);
+    if (![...this.workers.values()].some(disabled)) return;
+    await this.exclusive(()=>this.releaseEntries([...this.workers.values()].filter(disabled)));
   }
   shutdown(): Promise<void> {
     this.closing ??= this.shutdownWorkers().finally(() => { this.closing = undefined; });
