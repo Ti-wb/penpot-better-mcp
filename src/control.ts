@@ -9,78 +9,91 @@ import { publicError } from './errors.js';
 import type { Gateway } from './gateway.js';
 
 // Container-local operator actions. No TCP listener or AI credential can resume a file.
-const url=z.string().max(4096);
-const command=z.discriminatedUnion('action',[
-  z.object({action:z.literal('refresh')}),
-  z.object({action:z.literal('drain')}),
-  z.object({action:z.literal('review'),url}),
-  z.object({action:z.literal('acknowledge'),url,id:z.string().uuid(),snapshotId:z.string().regex(/^[a-f0-9]{64}$/)}),
+const url = z.string().max(4096);
+const command = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('refresh') }),
+  z.object({ action: z.literal('drain') }),
+  z.object({ action: z.literal('review'), url }),
+  z.object({
+    action: z.literal('acknowledge'),
+    url,
+    id: z.string().uuid(),
+    snapshotId: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
 ]);
-type Command=z.infer<typeof command>;
+type Command = z.infer<typeof command>;
 
-async function run(gateway:Gateway,input:Command) {
+async function run(gateway: Gateway, input: Command) {
   switch (input.action) {
     case 'refresh': {
-      const policy=await loadPolicy(process.env.GATEWAY_ACCESS_FILE!,loadConfig().baseUrl);
-      await gateway.releaseDisabled(new Set(policy.clients.filter(c=>c.role==='edit').map(c=>clientKey(c.token))));
-      return {refreshed:true};
+      const policy = await loadPolicy(process.env.GATEWAY_ACCESS_FILE!, loadConfig().baseUrl);
+      await gateway.releaseDisabled(
+        new Set(policy.clients.filter(c => c.role === 'edit').map(c => clientKey(c.token)))
+      );
+      return { refreshed: true };
     }
     case 'drain':
       await gateway.shutdown();
-      return {drained:true};
+      return { drained: true };
     case 'review': {
-      const result=await gateway.read(input.url);
-      const part=result.content[0];
-      if (result.isError || part.type!=='text') throw new Error('Review failed');
-      const {file,pages,snapshotId,recovery}=JSON.parse(part.text);
-      return {file,pages,snapshotId,recovery};
+      const result = await gateway.read(input.url);
+      const part = result.content[0];
+      if (result.isError || part.type !== 'text') throw new Error('Review failed');
+      const { file, pages, snapshotId, recovery } = JSON.parse(part.text);
+      return { file, pages, snapshotId, recovery };
     }
     case 'acknowledge':
-      await gateway.acknowledge(input.url,input.id,input.snapshotId);
-      return {resumed:true};
+      await gateway.acknowledge(input.url, input.id, input.snapshotId);
+      return { resumed: true };
   }
 }
 
-export async function startControl(gateway:Gateway,socketPath:string) {
-  await mkdir(dirname(socketPath),{recursive:true,mode:0o700});
+export async function startControl(gateway: Gateway, socketPath: string) {
+  await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
   // One gateway process in the container. Remove the socket left by a crash.
-  const stale=await lstat(socketPath).catch(error=>{if(error.code!=='ENOENT')throw error;});
+  const stale = await lstat(socketPath).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
   if (stale?.isSocket()) await unlink(socketPath);
-  const server=createServer(async(req,res)=>{
+  const server = createServer(async (req, res) => {
     try {
-      let body='';
+      let body = '';
       for await (const chunk of req) {
-        body+=chunk;
-        if(body.length>32768)throw new Error('Invalid request');
+        body += chunk;
+        if (body.length > 32768) throw new Error('Invalid request');
       }
-      res.end(JSON.stringify(await run(gateway,command.parse(JSON.parse(body)))));
-    } catch(error) {
-      res.statusCode=409;
+      res.end(JSON.stringify(await run(gateway, command.parse(JSON.parse(body)))));
+    } catch (error) {
+      res.statusCode = 409;
       res.end(JSON.stringify(publicError(error)));
     }
   });
   server.listen(socketPath);
-  await once(server,'listening');
-  await chmod(socketPath,0o600);
+  await once(server, 'listening');
+  await chmod(socketPath, 0o600);
   return server;
 }
 
-export function control(input: Command, socketPath=process.env.GATEWAY_CONTROL_SOCKET!) {
-  return new Promise<any>((resolve,reject)=>{
-    const req=request({socketPath,method:'POST',path:'/'},res=>{
-      let data='';
+export function control(input: Command, socketPath = process.env.GATEWAY_CONTROL_SOCKET!) {
+  return new Promise<any>((resolve, reject) => {
+    const req = request({ socketPath, method: 'POST', path: '/' }, res => {
+      let data = '';
       res.setEncoding('utf8');
-      res.on('data',chunk=>{data+=chunk;});
-      res.on('error',reject);
-      res.on('end',()=>{
+      res.on('data', chunk => {
+        data += chunk;
+      });
+      res.on('error', reject);
+      res.on('end', () => {
         try {
-          const result=JSON.parse(data);
-          if(res.statusCode===200)resolve(result);
+          const result = JSON.parse(data);
+          if (res.statusCode === 200) resolve(result);
           else reject(new Error(result.message));
-        } catch(error){reject(error);}
+        } catch (error) {
+          reject(error);
+        }
       });
     });
-    req.on('error',reject);
+    req.on('error', reject);
     req.end(JSON.stringify(input));
   });
 }
