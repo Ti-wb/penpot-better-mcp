@@ -28,7 +28,7 @@ npm run test:reads
 | Suite | What to check |
 |---|---|
 | `npm run check && npm test` | Strict types for source and tests, unit tests, HTTP authorization, session files, URL handling, queue cancellation, resource guards and operator recovery |
-| `npm run test:setup` | Temporary Linux installation, repeat setup, exclusive lock, shared stdio, protected export, offline sidecar, real saved read, revocation, locating interrupted files and upgrade rollback |
+| `npm run test:setup` | Empty installation with the Traditional Chinese wizard, password login, repeat setup, exclusive lock, shared stdio, protected export, offline sidecar, real saved read, revocation, locating interrupted files and upgrade rollback |
 | `npm run test:acceptance` | Build, stdio, PNG, four clients sharing one credential, cross-file overlap, isolated credentials, version conflict before dispatch and exclusive management |
 | `npm run test:editor` | Competing sessions, late sockets, native waits, rejection, navigation, pages and PNG/SVG. A simulated backend rejection exercises the actual Plugin and rollback warning |
 | `npm run test:faults` | Browser loss, timeouts, startup, shutdown under load, recovery reads and retry. Use only the local fixture |
@@ -65,4 +65,4 @@ docker compose --env-file .env.example -f compose.dev.yaml down
 docker compose --env-file .env.example -f test/compose.yaml --profile faults down
 ```
 
-Coverage is limited to the exercised Plugin methods and fixtures. Interactive terminal checks are separate from automated tests. There has been no usability study with first-time users or automatic SSO/MFA validation.
+Coverage is limited to the exercised Plugin methods and fixtures. The setup test needs util-linux `script` to run a pseudo-terminal. It binds only to loopback using a temporary host-network configuration. Actual Codex CLI registration is tested separately. There has been no usability study with first-time users or automatic SSO/MFA validation.

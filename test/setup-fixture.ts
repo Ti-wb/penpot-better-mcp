@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { passwordLogin, saveSession, enableMcp } from '../src/auth.js';
+import { fixtureAccount } from './support.js';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= resolve('.runtime/browsers');
 const { chromium } = await import('playwright');
 const base = 'http://127.0.0.1:19001';
-const email = 'headless-test@example.invalid';
-const password = 'disposable-local-test-2026';
+const {email,password} = fixtureAccount;
 const browser = await chromium.launch({ headless: true });
 try {
   const context = await browser.newContext();

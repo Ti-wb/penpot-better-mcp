@@ -28,7 +28,7 @@ npm run test:reads
 | 指令 | 驗證範圍 |
 |---|---|
 | `npm run check && npm test` | 原始碼和測試的嚴格型別檢查、單元測試、HTTP 授權、登入檔、URL、排隊取消、資源限制及管理者復原 |
-| `npm run test:setup` | 暫時安裝、重跑設定、單一服務鎖、共享 stdio、私有設定匯出、官方服務離線、真實試讀、撤權、定位中斷的文件與升級回退 |
+| `npm run test:setup` | 空目錄繁中精靈、密碼登入、重跑設定、單一服務鎖、共享 stdio、私有設定匯出、官方服務離線、真實試讀、撤權、定位中斷的文件與升級回退 |
 | `npm run test:acceptance` | 建置、stdio、PNG、四組 client 共用憑證、跨檔並行、獨立憑證隔離、派送前版本衝突與排他管理 |
 | `npm run test:editor` | 多 session、舊連線晚到、原生儲存等待、拒絕、導航、頁面和 PNG／SVG。模擬後端拒絕回應以驗證真實外掛的回滾通知 |
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
@@ -65,4 +65,4 @@ docker compose --env-file .env.example -f compose.dev.yaml down
 docker compose --env-file .env.example -f test/compose.yaml --profile faults down
 ```
 
-驗收範圍限於這些檔案與實際呼叫的 Plugin API。互動終端機另行驗收。尚未進行首次使用者研究或自動 SSO／MFA 驗證。
+驗收範圍限於這些檔案與實際呼叫的 Plugin API。安裝測試用 util-linux 的 `script` 執行虛擬終端機，臨時設定採主機網路並只監聽 loopback。實際 Codex CLI 註冊另行驗收。尚未進行首次使用者研究或自動 SSO／MFA 驗證。

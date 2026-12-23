@@ -7,6 +7,7 @@ import { parseDocument } from '../src/document.js';
 
 interface Fixture { base: string; files: { id: string; name: string; url: string }[]; }
 const localBase = 'http://127.0.0.1:19001';
+export const fixtureAccount = {email:'headless-test@example.invalid', password:'disposable-local-test-2026'};
 
 /** Explicit dedicated files only; fault injection must stay on the local fixture. */
 export async function loadFixture({ localOnly = false } = {}) {

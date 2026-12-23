@@ -1,28 +1,23 @@
 /** Linux-only installer acceptance. Points exclusively at the disposable local Penpot stack. */
 import { RecoveryJournal } from '../src/recovery.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  chmodSync,
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { fixtureAccount } from './support.js';
+import { parseDocument } from '../src/document.js';
 
 const fixture = JSON.parse(readFileSync('.state/fixture-220-targets.json', 'utf8'));
 assert.equal(fixture.base, 'http://127.0.0.1:19001');
+const firstLink = parseDocument(fixture.files[0].url, fixture.base);
+assert.equal(firstLink.fileId, fixture.files[0].id);
 const dir = mkdtempSync(join(tmpdir(), 'pbm-test-'));
 const project = 'pbm-setup-' + randomUUID();
 const local = (file: string) => join(dir, file);
@@ -31,13 +26,52 @@ await once(probe, 'listening');
 const port = (probe.address() as AddressInfo).port;
 probe.close();
 const client = new Client({ name: 'installer-acceptance', version: '1' });
+const env = {
+  ...getDefaultEnvironment(),
+  COMPOSE_PROJECT_NAME: project,
+  CODEX_HOME: local('codex'),
+  PENPOT_SETUP_LANG: 'en',
+};
 const setup = (...args: string[]) =>
   execFileSync('./setup', args, {
     cwd: dir,
     encoding: 'utf8',
     timeout: 120_000,
-    env: { ...process.env, PENPOT_SETUP_LANG: 'en' },
+    env,
   });
+
+// Exercise the actual password prompt in a pseudo-terminal. Do not record its
+// transcript in CI logs. The wizard writes the profile and chooses the site.
+async function firstRun() {
+  const terminal = spawn('script', ['-qefc', './setup', '/dev/null'], {
+    cwd: dir,
+    env: { ...env, GATEWAY_PORT: String(port), PENPOT_SETUP_LANG: 'zh-TW' },
+    timeout: 120_000,
+  });
+  const prompts = [
+    ['貼上 Penpot 設計連結', firstLink.url],
+    ['確認要登入 ' + fixture.base, 'y'],
+    ['Penpot 電子郵件', fixtureAccount.email],
+    ['密碼（輸入時不顯示）', fixtureAccount.password],
+    ['將這個連線加入 Codex 嗎', 'n'],
+  ];
+  let text = '',
+    step = 0;
+  terminal.stdout.setEncoding('utf8').on('data', chunk => {
+    text += chunk;
+    if (step < prompts.length && text.includes(prompts[step][0])) terminal.stdin.write(prompts[step++][1] + '\n');
+  });
+  terminal.stderr.resume();
+  const [code] = await once(terminal, 'close');
+  assert.equal(code, 0, 'Interactive setup failed after prompt ' + step);
+  assert(step >= 4 && text.includes(fixture.files[0].name) && text.includes('請把連結貼給 AI 工具'));
+  assert(!text.includes(fixtureAccount.password), 'Password was echoed');
+  const profile = readFileSync(local('.env'), 'utf8');
+  assert(profile.includes('PENPOT_BASE_URL=' + fixture.base + '\n') && profile.includes('GATEWAY_PORT=' + port + '\n'));
+  for (const file of ['.env', '.state/session.json', '.state/clients.json'])
+    assert.equal(statSync(local(file)).mode & 0o777, 0o600);
+  console.log('PASS fresh zh-TW installation, hidden login, real first read, private profile');
+}
 try {
   const compose = JSON.parse(
     execFileSync(
@@ -78,14 +112,9 @@ try {
   execFileSync('docker', ['build', '--provenance=false', '--iidfile', local('server-image.id'), '.'], {
     stdio: 'inherit',
   });
-  mkdirSync(local('.state'), { mode: 0o700 });
-  copyFileSync('.state/fixture-220-session.json', local('.state/session.json'));
-  chmodSync(local('.state/session.json'), 0o600);
-  writeFileSync(
-    local('.env'),
-    `COMPOSE_PROJECT_NAME=${project}\nPENPOT_BASE_URL=${fixture.base}\nGATEWAY_PORT=${port}\n`,
-    { mode: 0o600 }
-  );
+  await firstRun();
+  assert.match(setup('status'), /waiting for connection/);
+  setup('stop');
   // Simulate a crash during a previous edit, before this container starts.
   await new RecoveryJournal(fixture.base, local('.state/recovery')).begin(fixture.files[0].id, {});
   assert.match(setup(), /Saved reads • ok.*Official MCP • unavailable/);
@@ -109,7 +138,7 @@ try {
   setup('add', 'review');
   setup('export', 'review');
   assert.equal(statSync(local('.state/connections/review.json')).mode & 0o777, 0o600);
-  await client.connect(new StdioClientTransport({ command: local('setup'), args: ['connect', 'review'] }));
+  await client.connect(new StdioClientTransport({ command: local('setup'), args: ['connect', 'review'], env }));
   assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), [
     'gateway_status',
     'list_documents',
