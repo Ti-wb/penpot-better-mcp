@@ -10,20 +10,22 @@ The goal is a workflow closer to tools such as Figma: connect once, share a desi
 
 ## What changes from the official MCP?
 
-The [official Penpot MCP workflow](https://help.penpot.app/mcp/) connects a plugin inside an open Penpot tab and follows its focused page. This gateway manages those editor sessions for you.
+The [official Penpot MCP](https://help.penpot.app/mcp/) connects to the dashboard or workspace in each participating tab. Penpot 2.20 supports multiple sessions. This gateway manages the tabs and selects a session for each document.
 
 | Task | Official plugin workflow | Penpot Better MCP |
 |---|---|---|
-| Start working | Open a file in a browser and connect MCP | Pass a workspace URL; the gateway opens and connects a headless editor |
-| Switch files or pages | Manage the active tab and focused page | Each document handle identifies its file and page; calls activate the correct target automatically |
-| Run multiple agents | MCP uses the active tab's context | Different files run in parallel; calls to the same file, including different pages, run in sequence |
+| Start working | Connect MCP in a dashboard or workspace tab | Pass a workspace URL or discover one with `list_documents` |
+| Switch files or pages | Select the tab by session ID and navigate within it | Use a document handle for each file and optional page |
+| Run multiple agents | Calls in a tab share Plugin state | Different files run in parallel within capacity. Calls to the same file run in sequence |
 | Work on a Linux VM | Arrange a running browser and plugin session | Run the supplied Docker setup without a desktop or `DISPLAY` |
 
-Editing and rendering use the official MCP and Plugin API. The `read_document` MVP reads saved data directly from the backend under the same logged-in account. See the [upstream project](https://github.com/penpot/penpot/tree/develop/mcp) for the underlying protocol and tools.
+Editing and rendering use the [official MCP and Plugin API](https://github.com/penpot/penpot/tree/2.20.0/mcp). Dashboard discovery and saved reads go directly to Penpot under the same account.
+
+**Upgrading an existing gateway** — Compose now pins the private sidecar to [Penpot 2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0). Check the site version first. For a 2.18 site, uncomment the legacy `PENPOT_MCP_IMAGE` pin in your private `.env` using [.env.example](.env.example) before recreating the sidecar. The 2.20 server requires a new Plugin handshake. After pending work finishes, run `docker compose up -d --build upstream gateway`, refresh client tools and reopen documents. This command leaves the Penpot site and database alone.
 
 ## Resource requirements
 
-**Editing and rendering automatically run headless Chromium on the gateway host.** Pure `read_document` calls do not launch a browser. It needs CPU and RAM for full Penpot editors. Large files, images, and more simultaneously open files increase that cost; the browser pool limits their number, not each editor's memory usage.
+**Editing and rendering automatically run headless Chromium on the gateway host.** Pure `list_documents` and `read_document` calls do not launch a browser. It needs CPU and RAM for full Penpot editors. Large files, images, and more simultaneously open files increase that cost; the browser pool limits their number, not each editor's memory usage.
 
 Allow RAM and CPU headroom for the files you open. Measure your own workload before choosing host capacity; see the [performance guide](docs/performance.md) for a repeatable procedure and its limitations.
 
@@ -75,6 +77,7 @@ Edit these settings in `.env`. The supplied [compose.yaml](compose.yaml) passes 
 | Setting | Default | What it changes |
 |---|---|---|
 | `PENPOT_BASE_URL` | Required | Set your Penpot origin, without a file path. Use HTTPS except for loopback test sites; login uses this same value. |
+| `PENPOT_MCP_IMAGE` | Official 2.20.0 digest | Private sidecar image. Match the integrated Plugin version. |
 | `PENPOT_MAX_WORKERS` | `2` | Resident file browsers, from `1` to `16`. More allows more parallel files and consumes more CPU/RAM. |
 | `PENPOT_IDLE_MS` | `600000` (10 min) | Idle time before browser reclamation; minimum `1000`. A shorter interval releases resources sooner but causes more editor reloads. |
 | `PENPOT_DIAGNOSTICS` | `true` | Set `false` to disable routine operation logs; shutdown failure logs remain available. |
@@ -99,6 +102,7 @@ To stop the service, use `docker compose down`. The gateway drains accepted oper
 
 | Tool | Purpose |
 |---|---|
+| `list_documents` | Discover teams, projects and file URLs without opening Chromium |
 | `read_document` | Read saved file/page summaries and selected shape fields directly over HTTP; no browser or handle |
 | `open_document` | Open a workspace URL and return a `documentHandle` |
 | `inspect_document` | Inspect document information and recovery status |
@@ -110,12 +114,13 @@ To stop the service, use `docker compose down`. The gateway drains accepted oper
 | `high_level_overview` | Read official usage guidance and gateway instructions |
 | `penpot_api_info` | Look up Plugin API types and members |
 
-For saved-data reads, start with `read_document({url})`; see the [browserless read guide](docs/browserless-reads.md) for pagination and field selection. For editing, open a document, read the API guidance, inspect the design, then make focused edits. `execute_code` defaults to `save="wait"`. For frequent reads or batched writes, `save="deferred"` avoids waiting for save confirmation on every call; finish writes with `flush_document`. A deferred reply confirms execution, not persistence.
+For saved-data reads, start with `read_document({url})`; see the [browserless read guide](docs/browserless-reads.md) for pagination and field selection. For editing, open a document, read the API guidance, inspect the design, then make focused edits. `execute_code` defaults to `save="wait"`. The 2.20 Plugin waits for native saving even with `save="deferred"`. Check `_meta.saveState` and finish unconfirmed batches with `flush_document`.
 
-For multi-agent work, put dependent read/compute/write steps in one `execute_code` call. Scheduling protects individual calls, not an entire agent workflow or a transaction. It does not lock human editors or other gateways. On `EXECUTION_UNKNOWN` or `SAVE_UNCONFIRMED`, open a fresh handle and read back before deciding what to do; do not blindly replay writes. See the [agent guide](docs/agent-guide.md).
+For multi-agent work, put dependent read/compute/write steps in one `execute_code` call. Scheduling protects individual calls, not an entire agent workflow or a transaction. It does not lock human editors or other gateways. On `CHANGES_ROLLED_BACK`, `EXECUTION_UNKNOWN` or `SAVE_UNCONFIRMED`, open a fresh handle and read back before deciding what to do; do not blindly replay writes. See the [agent guide](docs/agent-guide.md).
 
 ## Current scope
 
+- **Only connect trusted clients.** The integrated 2.20 Plugin can expose `penpotMgmt` to `execute_code`, including team, project and file changes or deletion under the signed-in account. Handles route calls and do not restrict account permissions. The gateway uses its own bearer token and browser login. Upstream OAuth and feedback submission are outside this setup.
 - One logged-in user and one Penpot site per gateway. Supported inputs are **workspace URLs**; viewer/share links and access to other sites are not supported.
 - A valid browser session is required. Automatic SSO/MFA login and multi-tenant isolation are not implemented; an existing authorized Playwright `storageState` can be supplied as `.state/session.json`.
 - Per gateway: up to 128 handles and 128 accepted operations, with 32 operations per file. A full operation queue returns `BUSY`; JavaScript is limited to 100,000 characters and HTTP request bodies to 1 MB.

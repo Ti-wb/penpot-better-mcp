@@ -8,7 +8,7 @@ Performance depends on file contents, host capacity, backend latency, and concur
 
 - Compare the direct Plugin path and gateway with the same files, pages, fields, and batch sizes. Separate editor startup, warm reads, and write/save latency.
 - Compare one file, multiple pages in one file, and multiple files. Same-file calls serialize; cross-file work is bounded by browser capacity.
-- Confirm saved data after closing and reopening the editor. A deferred execution reply is not proof of persistence; finish writes with `flush_document`.
+- Confirm persistence by reopening the editor. Penpot 2.20 includes native saving in upstream latency. Include `flush_document` time for `not_confirmed` replies.
 - Record Node memory separately from Chromium and container memory. Summed process RSS can double-count shared pages; container memory also includes file cache.
 - Check that closing the last handle and idle reclamation release browsers and relay sockets. Short runs do not establish long-term memory stability.
 - Compare diagnostics enabled and disabled with the same workload. Include the sample count, medians, tail latency, and outliers when interpreting a local result.

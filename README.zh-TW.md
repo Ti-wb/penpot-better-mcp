@@ -10,20 +10,22 @@ Penpot Better MCP 在官方 Penpot MCP 之上，加入自動開檔與切檔、�
 
 ## 和官方 MCP 有什麼不同？
 
-[官方 Penpot MCP 流程](https://help.penpot.app/mcp/) 透過開啟中的 Penpot 分頁連接 Plugin，操作對象跟著目前聚焦的頁面切換。這個 Gateway 會自動管理這些編輯器工作階段。
+[官方 Penpot MCP](https://help.penpot.app/mcp/) 可以在 Dashboard 或編輯器分頁連線。Penpot 2.20 支援多個 session。Gateway 會管理這些分頁，替每份文件選定 session。
 
 | 工作 | 官方 Plugin 流程 | Penpot Better MCP |
 |---|---|---|
-| 開始操作 | 用瀏覽器開啟檔案，再連接 MCP | 提供 workspace URL，自動開啟 headless 編輯器並連線 |
-| 切換檔案或頁面 | 管理作用中的分頁與頁面 | 每個 document handle 綁定檔案與頁面，呼叫時自動切到正確目標 |
-| 多 Agent 作業 | MCP 使用作用中分頁的操作情境 | 不同檔案真正平行；同檔案的呼叫依序執行，包含不同頁面 |
+| 開始操作 | 在 Dashboard 或編輯器分頁連接 MCP | 提供 workspace URL，或先用 `list_documents` 找到連結 |
+| 切換檔案或頁面 | 依 session ID 選定分頁，再切換檔案或頁面 | 以 document handle 指定檔案與選用的頁面 |
+| 多 Agent 作業 | 同分頁的呼叫共用 Plugin 狀態 | 不同檔案在容量內平行處理，同一檔案的呼叫依序執行 |
 | 在 Linux VM 運作 | 自行安排瀏覽器與 Plugin 工作階段 | 使用附帶的 Docker 設定，不需要桌面或 `DISPLAY` |
 
-編輯與渲染透過官方 MCP 與 Plugin API 執行；`read_document` MVP 使用同一登入帳號直接向後端讀取已儲存資料。底層協定與工具可參考[官方專案](https://github.com/penpot/penpot/tree/develop/mcp)。
+編輯與渲染透過[官方 MCP 與 Plugin API](https://github.com/penpot/penpot/tree/2.20.0/mcp) 執行。Dashboard 清單與已儲存資料則由同一帳號直接向後端讀取。
+
+**升級既有 Gateway 前請確認站點版本。** Compose 預設使用 [Penpot 2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) 的私有 sidecar，新版需要外掛提供 session 握手資訊。若站點仍是 2.18，請先參照 [.env.example](.env.example)，在私人 `.env` 啟用舊版 `PENPOT_MCP_IMAGE`。等現有工作完成後執行 `docker compose up -d --build upstream gateway`，重新整理 client 工具並重新開啟文件。此指令只更新 Gateway 和 sidecar，不會升級 Penpot 站點或資料庫。
 
 ## 主機資源需求
 
-**編輯與渲染時，Gateway 主機會自動啟動 headless Chromium。** 單純呼叫 `read_document` 不啟動瀏覽器。 主機需要負擔完整 Penpot 編輯器的 CPU 與記憶體用量。大型檔案、圖片及更多同時開啟的檔案都會增加資源需求；瀏覽器池限制的是數量，並不限制每個編輯器的記憶體。
+**編輯與渲染時，Gateway 主機會自動啟動 headless Chromium。** 單純呼叫 `list_documents` 或 `read_document` 不啟動瀏覽器。主機需要負擔完整 Penpot 編輯器的 CPU 與記憶體用量。大型檔案、圖片及更多同時開啟的檔案都會增加資源需求；瀏覽器池限制的是數量，並不限制每個編輯器的記憶體。
 
 請為實際開啟的檔案預留記憶體與 CPU 餘裕，選擇主機容量前先量測自己的負載。可重現的量測方式與限制詳見[效能指南](docs/performance.zh-TW.md)。
 
@@ -75,6 +77,7 @@ docker compose run --rm --no-deps -T gateway --stdio
 | 設定 | 預設值 | 調整效果 |
 |---|---|---|
 | `PENPOT_BASE_URL` | 必填 | 設定自己的 Penpot origin，不含檔案路徑。除 loopback 測試站外須使用 HTTPS，登入工具沿用相同值。 |
+| `PENPOT_MCP_IMAGE` | 官方 2.20.0 digest | 私有 sidecar 映像，需與站點整合的 Plugin 版本相容。 |
 | `PENPOT_MAX_WORKERS` | `2` | 常駐檔案瀏覽器數，可設 `1`–`16`。提高可讓更多檔案平行作業，也會增加 CPU／RAM 用量。 |
 | `PENPOT_IDLE_MS` | `600000`（10 分鐘） | 閒置多久後回收瀏覽器，最小 `1000`。縮短可較早釋放資源，但會增加重新載入編輯器的次數。 |
 | `PENPOT_DIAGNOSTICS` | `true` | 設為 `false` 可停用一般操作紀錄，關機失敗紀錄仍保留。 |
@@ -99,6 +102,7 @@ docker compose up -d --force-recreate gateway
 
 | 工具 | 用途 |
 |---|---|
+| `list_documents` | 依序查詢團隊、專案及檔案連結，不啟動 Chromium |
 | `read_document` | 透過 HTTP 讀取已儲存的檔案／頁面摘要與指定圖形欄位，不需瀏覽器或 handle |
 | `open_document` | 開啟 workspace URL，取得 `documentHandle` |
 | `inspect_document` | 查看文件資訊與恢復狀態 |
@@ -110,12 +114,13 @@ docker compose up -d --force-recreate gateway
 | `high_level_overview` | 讀取官方操作概覽與 Gateway 指引 |
 | `penpot_api_info` | 查詢 Plugin API 型別與成員文件 |
 
-只需已儲存資料時，先用 `read_document({url})`；分批讀取與欄位選取見[無瀏覽器讀取指南](docs/browserless-reads.zh-TW.md)。編輯時再開啟文件、閱讀 API 指引並查看現有設計。`execute_code` 預設 `save="wait"`。高頻讀取或批次寫入可用 `save="deferred"`，省去逐次等待儲存確認的時間，寫入批次結束時再呼叫 `flush_document`。Deferred 回覆只表示執行完成，不代表已儲存。
+只需已儲存資料時，先用 `read_document({url})`；分批讀取與欄位選取見[無瀏覽器讀取指南](docs/browserless-reads.zh-TW.md)。編輯時再開啟文件、閱讀 API 指引並查看現有設計。`execute_code` 預設 `save="wait"`。即使指定 `save="deferred"`，2.20 Plugin 仍會等候原生儲存。請查看 `_meta.saveState`，尚未確認的批次以 `flush_document` 完成。
 
-多 Agent 作業時，將彼此相依的「讀取、計算、寫入」放在同一次 `execute_code`。排程保護的是單次呼叫，不是整段 Agent 工作流程，也不提供交易保證；人類或其他 Gateway 的編輯不受這條佇列保護。遇到 `EXECUTION_UNKNOWN` 或 `SAVE_UNCONFIRMED`，先用新 handle 讀回確認，再決定後續處理，不要直接重送寫入。詳見 [Agent 指引](docs/agent-guide.zh-TW.md)。
+多 Agent 作業時，將彼此相依的「讀取、計算、寫入」放在同一次 `execute_code`。排程保護的是單次呼叫，不是整段 Agent 工作流程，也不提供交易保證；人類或其他 Gateway 的編輯不受這條佇列保護。遇到 `CHANGES_ROLLED_BACK`、`EXECUTION_UNKNOWN` 或 `SAVE_UNCONFIRMED`，先用新 handle 讀回確認，再決定後續處理，不要直接重送寫入。詳見 [Agent 指引](docs/agent-guide.zh-TW.md)。
 
 ## 目前範圍
 
+- **僅限可信任的 client 使用。** 2.20 內建 Plugin 可讓 `execute_code` 透過 `penpotMgmt` 依登入帳號權限修改或刪除團隊、專案與檔案。Handle 用於路由，無法限制帳號權限。Gateway 沿用自己的 bearer token 與瀏覽器登入，未接入上游 OAuth 或意見回饋寄送。
 - 每個 Gateway 對應一位已登入使用者與一個 Penpot 站點。支援 **workspace URL**，尚未支援 viewer／分享連結或跨站存取。
 - 需要有效的瀏覽器 session，尚未實作 SSO/MFA 自動登入與多租戶隔離；可將既有且已授權的 Playwright `storageState` 放在 `.state/session.json`。
 - 每個 Gateway 最多 128 個 handles、128 個接受中的操作，每檔上限 32 個操作。操作佇列已滿時回覆 `BUSY`；JavaScript 上限 100,000 字元，HTTP request body 上限 1 MB。
