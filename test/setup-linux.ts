@@ -3,7 +3,16 @@ import { RecoveryJournal } from '../src/recovery.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type AddressInfo } from 'node:net';
@@ -12,83 +21,136 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 
-const fixture = JSON.parse(readFileSync('.state/fixture-220-targets.json','utf8'));
-assert.equal(fixture.base,'http://127.0.0.1:19001');
+const fixture = JSON.parse(readFileSync('.state/fixture-220-targets.json', 'utf8'));
+assert.equal(fixture.base, 'http://127.0.0.1:19001');
 const dir = mkdtempSync(join(tmpdir(), 'pbm-test-'));
 const project = 'pbm-setup-' + randomUUID();
-const local = (file: string) => join(dir,file);
-const probe = createServer().listen(0,'127.0.0.1');
-await once(probe,'listening');
+const local = (file: string) => join(dir, file);
+const probe = createServer().listen(0, '127.0.0.1');
+await once(probe, 'listening');
 const port = (probe.address() as AddressInfo).port;
 probe.close();
-const client = new Client({name:'installer-acceptance',version:'1'});
-const setup = (...args:string[])=>execFileSync('./setup',args,{cwd:dir,encoding:'utf8',timeout:120_000});
+const client = new Client({ name: 'installer-acceptance', version: '1' });
+const setup = (...args: string[]) =>
+  execFileSync('./setup', args, {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: { ...process.env, PENPOT_SETUP_LANG: 'en' },
+  });
 try {
-  const compose = JSON.parse(execFileSync('docker',['compose','--env-file','.env.example','--profile','tools','config','--no-interpolate','--no-path-resolution','--format','json'],{encoding:'utf8'}));
-  compose.name=project;
+  const compose = JSON.parse(
+    execFileSync(
+      'docker',
+      [
+        'compose',
+        '--env-file',
+        '.env.example',
+        '--profile',
+        'tools',
+        'config',
+        '--no-interpolate',
+        '--no-path-resolution',
+        '--format',
+        'json',
+      ],
+      { encoding: 'utf8' }
+    )
+  );
+  compose.name = project;
   delete compose.networks;
-  const {gateway,auth} = compose.services;
-  Object.assign(gateway.healthcheck,{interval:'1s',start_period:'2s'});
+  const { gateway, auth } = compose.services;
+  Object.assign(gateway.healthcheck, { interval: '1s', start_period: '2s' });
   // Only the test stack uses host networking to see the fixture's loopback URL.
-  for(const service of [gateway,auth]) {delete service.networks;service.network_mode='host';}
+  for (const service of [gateway, auth]) {
+    delete service.networks;
+    service.network_mode = 'host';
+  }
   delete gateway.ports;
-  Object.assign(gateway.environment,{HOST:'127.0.0.1',PORT:String(port),PENPOT_UPSTREAM_HTTP:'http://127.0.0.1:1/mcp'});
-  gateway.healthcheck.test=gateway.healthcheck.test.map((part:string)=>part.replace(':3000/',':'+port+'/'));
+  Object.assign(gateway.environment, {
+    HOST: '127.0.0.1',
+    PORT: String(port),
+    PENPOT_UPSTREAM_HTTP: 'http://127.0.0.1:1/mcp',
+  });
+  gateway.healthcheck.test = gateway.healthcheck.test.map((part: string) => part.replace(':3000/', ':' + port + '/'));
   writeFileSync(local('compose.yaml'), JSON.stringify(compose));
-  copyFileSync('setup',local('setup'));
-  execFileSync('docker',['build','--provenance=false','--iidfile',local('server-image.id'),'.'],{stdio:'inherit'});
-  mkdirSync(local('.state'),{mode:0o700});
-  copyFileSync('.state/fixture-220-session.json',local('.state/session.json'));
-  chmodSync(local('.state/session.json'),0o600);
-  writeFileSync(local('.env'),`COMPOSE_PROJECT_NAME=${project}\nPENPOT_BASE_URL=${fixture.base}\nGATEWAY_PORT=${port}\n`,{mode:0o600});
+  copyFileSync('setup', local('setup'));
+  execFileSync('docker', ['build', '--provenance=false', '--iidfile', local('server-image.id'), '.'], {
+    stdio: 'inherit',
+  });
+  mkdirSync(local('.state'), { mode: 0o700 });
+  copyFileSync('.state/fixture-220-session.json', local('.state/session.json'));
+  chmodSync(local('.state/session.json'), 0o600);
+  writeFileSync(
+    local('.env'),
+    `COMPOSE_PROJECT_NAME=${project}\nPENPOT_BASE_URL=${fixture.base}\nGATEWAY_PORT=${port}\n`,
+    { mode: 0o600 }
+  );
   // Simulate a crash during a previous edit, before this container starts.
-  await new RecoveryJournal(fixture.base,local('.state/recovery')).begin(fixture.files[0].id,{});
-  assert.match(setup(),/Saved reads • ok.*Official MCP • unavailable/);
-  const snapshot=()=>['.env','.state/session.json','.state/clients.json'].map(file=>readFileSync(local(file),'utf8'));
-  const initial=snapshot();
+  await new RecoveryJournal(fixture.base, local('.state/recovery')).begin(fixture.files[0].id, {});
+  assert.match(setup(), /Saved reads • ok.*Official MCP • unavailable/);
+  const snapshot = () =>
+    ['.env', '.state/session.json', '.state/clients.json'].map(file => readFileSync(local(file), 'utf8'));
+  const initial = snapshot();
   setup();
-  assert(initial.every((value,i)=>value===snapshot()[i]),'Setup changed login, clients or environment');
-  assert.match(setup('status'),/waiting for connection/);
-  setup('add','review');setup('export','review');
-  assert.equal(statSync(local('.state/connections/review.json')).mode & 0o777,0o600);
-  await client.connect(new StdioClientTransport({command:local('setup'),args:['connect','review']}));
-  assert.deepEqual((await client.listTools()).tools.map(t=>t.name).sort(),['gateway_status','list_documents','read_document']);
-  const result=CallToolResultSchema.parse(await client.callTool({name:'read_document',arguments:{url:fixture.files[0].url}}));
-  assert(result.content[0].type==='text' && JSON.parse(result.content[0].text).file.name===fixture.files[0].name);
-  assert.equal(result._meta?.recovery && (result._meta.recovery as any).reason,'EXECUTION_UNKNOWN');
-  const denied=await client.callTool({name:'execute_code',arguments:{documentHandle:randomUUID(),code:'return 1;'}});
+  assert(
+    initial.every((value, i) => value === snapshot()[i]),
+    'Setup changed login, clients or environment'
+  );
+  assert.match(setup('status'), /waiting for connection/);
+  setup('add', 'review');
+  setup('export', 'review');
+  assert.equal(statSync(local('.state/connections/review.json')).mode & 0o777, 0o600);
+  await client.connect(new StdioClientTransport({ command: local('setup'), args: ['connect', 'review'] }));
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), [
+    'gateway_status',
+    'list_documents',
+    'read_document',
+  ]);
+  const result = CallToolResultSchema.parse(
+    await client.callTool({ name: 'read_document', arguments: { url: fixture.files[0].url } })
+  );
+  assert(result.content[0].type === 'text' && JSON.parse(result.content[0].text).file.name === fixture.files[0].name);
+  assert.equal(result._meta?.recovery && (result._meta.recovery as any).reason, 'EXECUTION_UNKNOWN');
+  const denied = await client.callTool({
+    name: 'execute_code',
+    arguments: { documentHandle: randomUUID(), code: 'return 1;' },
+  });
   assert(denied.isError);
-  assert.match(setup('status','review'),/last successful read/);
-  assert.match(setup('status'),/waiting for connection/);
-  setup('revoke','review');
-  await assert.rejects(client.listTools(undefined,{timeout:5000}),/Connection failed/);
-  assert.match(setup('status'),/Browsers • 0/);
+  assert.match(setup('status', 'review'), /last successful read/);
+  assert.match(setup('status'), /waiting for connection/);
+  setup('revoke', 'review');
+  await assert.rejects(client.listTools(undefined, { timeout: 5000 }), /Connection failed/);
+  assert.match(setup('status'), /Browsers • 0/);
   await client.close();
   // A failed authenticated probe rolls back both the runtime and Compose settings.
-  const original=readFileSync(local('compose.yaml'),'utf8');
-  const bad=JSON.parse(original);
-  bad.services.gateway.environment.PENPOT_BASE_URL='http://127.0.0.1:1';
-  writeFileSync(local('compose.yaml'),JSON.stringify(bad));
-  assert.throws(()=>setup('upgrade'));
-  assert.match(setup('status'),/Saved reads • ok/);
-  assert.equal(readFileSync(local('.state/current-compose.yaml'),'utf8'),original);
-  const changed=JSON.parse(original);
-  changed.services.gateway.environment.PENPOT_MAX_WORKERS='1';
-  writeFileSync(local('compose.yaml'),JSON.stringify(changed));
+  const original = readFileSync(local('compose.yaml'), 'utf8');
+  const bad = JSON.parse(original);
+  bad.services.gateway.environment.PENPOT_BASE_URL = 'http://127.0.0.1:1';
+  writeFileSync(local('compose.yaml'), JSON.stringify(bad));
+  assert.throws(() => setup('upgrade'));
+  assert.match(setup('status'), /Saved reads • ok/);
+  assert.equal(readFileSync(local('.state/current-compose.yaml'), 'utf8'), original);
+  const changed = JSON.parse(original);
+  changed.services.gateway.environment.PENPOT_MAX_WORKERS = '1';
+  writeFileSync(local('compose.yaml'), JSON.stringify(changed));
   setup('upgrade');
-  assert.equal(readFileSync(local('.state/current-compose.yaml'),'utf8'),JSON.stringify(changed));
+  assert.equal(readFileSync(local('.state/current-compose.yaml'), 'utf8'), JSON.stringify(changed));
   setup('rollback');
-  assert.equal(readFileSync(local('.state/current-compose.yaml'),'utf8'),original);
-  assert(initial.every((value,i)=>value===snapshot()[i]),'Upgrade changed login, clients or environment');
-  assert.match(setup('stop'),/Gateway drained/);
+  assert.equal(readFileSync(local('.state/current-compose.yaml'), 'utf8'), original);
+  assert(
+    initial.every((value, i) => value === snapshot()[i]),
+    'Upgrade changed login, clients or environment'
+  );
+  assert.match(setup('stop'), /Gateway drained/);
   setup('start');
-  assert.match(setup('status'),/Saved reads • ok/);
+  assert.match(setup('status'), /Saved reads • ok/);
   console.log('PASS repeatable setup, protected export, offline official server, shared stdio, live revocation');
-} catch(error) {
-  execFileSync('docker',['compose','-p',project,'logs','--tail','20','gateway'],{cwd:dir,stdio:'inherit'});
+} catch (error) {
+  execFileSync('docker', ['compose', '-p', project, 'logs', '--tail', '20', 'gateway'], { cwd: dir, stdio: 'inherit' });
   throw error;
 } finally {
   await client.close();
-  execFileSync('docker',['compose','-p',project,'down'],{cwd:dir,stdio:'inherit'});
-  rmSync(dir,{recursive:true,force:true});
+  execFileSync('docker', ['compose', '-p', project, 'down'], { cwd: dir, stdio: 'inherit' });
+  rmSync(dir, { recursive: true, force: true });
 }

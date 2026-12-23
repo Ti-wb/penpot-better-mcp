@@ -2,6 +2,13 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
+case "${PENPOT_SETUP_LANG:-${LC_ALL:-${LANG:-en}}}" in
+  zh*) export PENPOT_SETUP_LANG=zh-TW ;;
+  *) export PENPOT_SETUP_LANG=en ;;
+esac
+say() {
+  if [[ "$PENPOT_SETUP_LANG" == zh-TW ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+}
 usage() {
   cat <<'HELP'
 Penpot Better MCP • Linux
@@ -59,26 +66,29 @@ compose() { docker compose --project-directory "$PWD" -f "$layout" "$@"; }
 admin() {
   local args=()
   if [[ ! -t 0 || ! -t 1 ]]; then args+=(-T); fi
-  compose run --rm --no-deps --pull never "${args[@]}" --entrypoint node auth dist/setup-cli.js "$@"
+  compose run --rm --no-deps -e PENPOT_SETUP_LANG --pull never "${args[@]}" --entrypoint node auth dist/setup-cli.js "$@"
 }
-endpoint() { compose exec -T gateway node dist/connect.js "$@"; }
+endpoint() { compose exec -e PENPOT_SETUP_LANG -T gateway node dist/connect.js "$@"; }
 image_id() { docker image inspect "$1" --format '{{.Id}}'; }
 pin() {
   local id="$1"
   [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Invalid image ID."
   export GATEWAY_IMAGE="penpot-better-mcp:server-${id:7:20}"
-  if [[ $(image_id "$GATEWAY_IMAGE" 2>/dev/null || true) != "$id" ]]; then docker image tag "$id" "$GATEWAY_IMAGE"; fi
+  if [[ $(image_id "$GATEWAY_IMAGE" 2>/dev/null || true) == "$id" ]]; then return; fi
+  if ! docker image inspect "$id" >/dev/null 2>&1; then
+    [[ -f server-image.id && -f server-image.tar && $(<server-image.id) == "$id" ]] ||
+      fail "Missing local image. Extract the matching release to restore it."
+    echo "Loading the packaged gateway…"
+    docker image load -i server-image.tar
+  fi
+  [[ $(image_id "$id") == "$id" ]] || fail "Gateway image does not match the release."
+  docker image tag "$id" "$GATEWAY_IMAGE"
 }
 prepare_image() {
   local id temp
   if [[ -f server-image.id ]]; then
     id=$(<server-image.id)
     [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Invalid release manifest."
-    if ! docker image inspect "$id" >/dev/null 2>&1; then
-      echo "Loading the packaged gateway…"
-      docker image load -i server-image.tar
-    fi
-    [[ $(image_id "$id") == "$id" ]] || fail "Gateway image does not match the release."
   elif [[ -f Dockerfile ]]; then
     echo "Building from this checkout…"
     temp=$(mktemp .state/build.XXXXXX)
@@ -105,14 +115,16 @@ if [[ -f .state/image ]]; then pin "$(<.state/image)"
 elif [[ "$action" == init || "$action" == adopt || "$action" == login ]]; then prepare_image; activate
 else fail "Run ./setup first."; fi
 
+first=0
 if [[ ! -f .env ]]; then
+  first=1
   [[ -t 0 && "$action" == init ]] || fail "Start with ./setup in your interactive terminal."
   if [[ -f .state/first-read ]]; then unlink .state/first-read; fi
-  printf 'Penpot site or workspace URL [https://design.penpot.app]: '
+  say 'Penpot site or workspace URL [https://design.penpot.app]: ' '貼上 Penpot 設計連結或站點網址，直接按 Enter 使用 https://design.penpot.app  '
   read -r link
-  site=$(printf '%s' "${link:-https://design.penpot.app}" | docker run --pull never --network none --rm -i \
+  site=$(printf '%s' "${link:-https://design.penpot.app}" | docker run --pull never --network none --rm -i -e PENPOT_SETUP_LANG \
     -u "$(id -u):$(id -g)" -v "$PWD/.state:/app/.state" --entrypoint node "$GATEWAY_IMAGE" dist/setup-cli.js site)
-  printf 'Sign in to %s? [y/N] ' "$site"
+  say "Sign in to $site? [y/N] " "確認要登入 $site 嗎？[y/N] "
   read -r answer
   [[ "$answer" =~ ^[Yy]$ ]] || fail "Cancelled. No login attempted."
   port=${GATEWAY_PORT:-4545}
@@ -170,10 +182,12 @@ manage_codex() {
   else
     if [[ -n "$current" ]]; then
       if [[ -f "$marker" && "$current" == "$(<"$marker")" ]]; then echo "Already registered • $name"; return; fi
-      fail "This Codex name is in use. Add a client with another name."
+      echo "This Codex name is in use. Add a client with another name. Existing configuration kept." >&2
+      return
     fi
-    endpoint status "$client"
-    printf 'Add %s to Codex with command %q connect %q? [y/N] ' "$name" "$(pwd -P)/setup" "$client"
+    if (( ! first )); then endpoint status "$client"; fi
+    printf '%s • %q connect %q\n' "$name" "$(pwd -P)/setup" "$client"
+    say 'Add this connection to Codex? [y/N] ' '將這個連線加入 Codex 嗎？[y/N] '
   fi
   read -r answer
   [[ "$answer" =~ ^[Yy]$ ]] || { echo 'Codex unchanged.'; return; }
@@ -198,11 +212,11 @@ if [[ $# -lt 2 && -f .state/clients.json ]]; then
 fi
 case "$action" in
   codex|remove-codex) manage_codex; exit ;;
-  browse) compose exec gateway node dist/connect.js browse "$client"; exit ;;
-  recover) compose exec gateway node dist/operator.js recover; exit ;;
+  browse) compose exec -e PENPOT_SETUP_LANG gateway node dist/connect.js browse "$client"; exit ;;
+  recover) compose exec -e PENPOT_SETUP_LANG gateway node dist/operator.js recover; exit ;;
   connect|status) endpoint "$action" "$client"; exit ;;
   test)
-    printf 'Paste the workspace URL: ' >&2
+    say 'Paste the workspace URL: ' '貼上編輯器連結  ' >&2
     read -r link
     printf '%s' "$link" | endpoint test "$client"
     exit ;;
@@ -212,10 +226,14 @@ case "$action" in
     if [[ -n "$(compose ps -q --status running gateway)" ]]; then
       compose exec -T gateway node dist/operator.js refresh || fail "Access changed. Check pending saves before closing the previous editor."
     fi
+    if [[ ! -f .state/edit-enabled ]]; then compose stop upstream; fi
     exit ;;
   enable-edit)
     compose up -d --wait --no-recreate upstream
-    admin enable-edit "$client"
+    if ! admin enable-edit "$client"; then
+      if [[ ! -f .state/edit-enabled ]]; then compose stop upstream; fi
+      exit 1
+    fi
     touch .state/edit-enabled
     exit ;;
   stop) stop_gateway; compose stop upstream; exit ;;
@@ -303,6 +321,20 @@ endpoint status "$client"
 if [[ -f .state/first-read ]]; then
   endpoint test "$client" <.state/first-read
   unlink .state/first-read
+elif (( first )); then
+  say 'Choose a file for a trial read? [y/N] ' '現在從清單選一份設計試讀嗎？[y/N] '
+  read -r answer
+  if [[ "$answer" =~ ^[Yy]$ ]]; then compose exec -e PENPOT_SETUP_LANG gateway node dist/connect.js browse "$client"; fi
+fi
+if (( first )) && command -v codex >/dev/null; then
+  say 'Codex CLI found. ' '已偵測到 Codex CLI。'
+  manage_codex
+fi
+if [[ "$PENPOT_SETUP_LANG" == zh-TW ]]; then
+  printf '請把連結貼給 AI 工具，請它列出檔名與所有頁面。用 ./setup status 確認讀取成功。\n'
+  printf '其他受信任的本機工具可使用 stdio 指令 %q connect %q\n' "$(pwd -P)/setup" "$client"
+  printf '用 ./setup browse 選檔，或用 ./setup export 匯出私密 HTTP 設定。\n'
+  exit
 fi
 printf 'Use this command in a trusted local MCP client (stdio):\n  %q connect %q\n' "$(pwd -P)/setup" "$client"
 if command -v codex >/dev/null; then printf 'Codex CLI detected. Run ./setup codex %q for guided registration.\n' "$client"; fi

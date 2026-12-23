@@ -2,36 +2,43 @@
 
 [English](linux.md) · [繁體中文](linux.zh-TW.md)
 
-Use a Linux host with Docker Engine and the Compose plugin, Bash, flock and access to a Penpot account with password login. No host Node.js, Git, display or browser is required for a packaged installation.
+Prepare a Linux machine with Docker Engine and its Compose plugin, Bash, flock and a password-enabled Penpot account. The bundle needs no host Node.js, Git, display or browser. Use a private directory owned by your account. Only trusted administrators should have Docker access.
 
-## First connection
+## Read your first design
 
-1. Download the archive for your CPU architecture and its .sha256 file. Check it with `sha256sum -c filename.tar.gz.sha256`. Extract the archive and open its directory.
-2. Run `./setup` in your terminal. Paste the editor link or site URL. Check the login domain before entering your email and hidden password. Register or accept your team invitation in Penpot first if needed. SSO-only sites require an administrator-provisioned login state.
-3. Setup reads the file and page names when given an editor URL. Otherwise try `./setup test` later. New installations start read-only without creating shapes or enabling edits. The same command in a source checkout builds the gateway in Docker on first use.
-4. For a local stdio client use the absolute path to `setup` as the command with arguments `["connect"]`. For example run `codex mcp add penpot -- "$PWD/setup" connect` from this directory. Choose another name if it already exists.
-5. Paste a workspace URL in your AI client and ask it to list the file and pages. The setup probe checks the server. This last step verifies your own client.
+1. Download the matching CPU architecture archive and its `.sha256` file. Run `sha256sum -c filename.tar.gz.sha256` in the download directory. Check for OK, extract and enter `penpot-better-mcp-linux`. A source checkout also works and builds the image in Docker on first use.
+2. Run `./setup`. Paste a Penpot editor link or site URL, including any site subpath. Press Enter for Penpot Cloud. Check the displayed login domain before entering your email and hidden password. Use the editor's link for a file. Viewer and share links are unsupported. Main prompts follow the host locale. Set `PENPOT_SETUP_LANG=en` or `zh-TW` to override.
+3. Setup reads the linked file and pages. With just a site, choose a team, project and file or run `./setup browse` later. Register on that site or accept a team invitation first if you have no account. For an empty list, create a workspace and file in Penpot or ask for an invitation. The wizard cannot sign in automatically to SSO/MFA-only sites.
+4. If the Linux Codex CLI is present, review and approve the proposed connection. Existing entries are preserved. You can also run `./setup codex` later. Other trusted local clients can use the absolute path to `setup` as the stdio command and `["connect"]` as arguments.
+5. Refresh tool discovery. Paste the workspace URL and ask your AI tool to list the file name and pages without editing. Run `./setup status` to check for a successful read. Setup probes are excluded from the client activity shown since startup.
 
-Initially only the gateway runs. Official MCP can report unavailable while reads work. Editing runs a full Chromium instance per resident file. Start with `PENPOT_MAX_WORKERS=1` on a small host. The default listener is 127.0.0.1 port 4545. To choose another port on first installation use `GATEWAY_PORT=4546 ./setup`.
+**New connections start read-only.** Trial reads create no shapes and need neither Chromium nor the official MCP service. The latter may report unavailable before editing is enabled. Run `./setup enable-edit` when needed. Paste an optional link to preview file and page access. Check the site, account and client before typing EDIT. The official plugin can modify or delete any files, projects and teams this account can manage. The preview does not restrict the scope of that permission. Ask the agent to confirm the page and current values before authorizing concrete changes.
 
 ## Connect from another machine
 
-- A trusted VM administrator can use stdio with `ssh -T <host> /path/to/setup connect`. Other users do not need Docker access.
-- For a separate HTTP client use `./setup add design` and `./setup export design`. Transfer the private `.state/connections/design.json` securely. It contains a bearer credential. Keep it out of chat.
-- Forward `ssh -N -L 4545:127.0.0.1:4545 <host>`. Import the settings in a client supporting Streamable HTTP and the Authorization header, or put the token in the client secret store. Adjust ports together. Keep the gateway and plugin off the public internet.
+- A trusted VM administrator can use stdio with `ssh -T <host> /path/to/setup connect`.
+- Other users do not need Docker access. Run `./setup add design` and `./setup export design` on the server. Send `.state/connections/design.json` via a secure channel. It contains a bearer credential. Keep it out of chat and Git.
+- Forward `ssh -N -L 4545:127.0.0.1:4545 <host>`. Import the settings in a client supporting Streamable HTTP and the Authorization header or place the token in the client's secret store. Setup listens on 127.0.0.1 and tries ports 4545 through 4565 if the default is busy. Adjust both ends to the selected port. To request a specific port use `GATEWAY_PORT=4546 ./setup` on first install. Keep the gateway and sidecar off the public internet.
 
-## Operations
+## Everyday tasks
 
 | Task | Command |
 |---|---|
-| Check clients, login and reads | `./setup clients`, `./setup status` |
-| Add another agent | `./setup add review`, then `./setup connect review` |
-| Authorize a trusted editor | `./setup enable-edit review`, check the account, site and permissions, then type EDIT |
-| Disable edits or remove access | `./setup read-only review` or `./setup revoke review` for subsequent requests |
-| Renew expired login | `./setup login` with the same account. Reopen files after restart. |
-| Stop or start while preserving state | `./setup stop`, `./setup start` |
-| Update or revert the gateway image | Finish existing work, extract the new release in place, then run `./setup upgrade` or `./setup rollback` |
+| Check one file | `./setup test`, then paste an editor URL |
+| Check login, activity or access | `./setup status` and `./setup clients` |
+| Add an agent | `./setup add review`, followed by `./setup codex review`, `./setup connect review` or `./setup export review` |
+| Enable edits | `./setup enable-edit review`, then refresh the client tools |
+| Pause editing or remove access | `./setup read-only review` or `./setup revoke review`. Accepted work finishes first. The last downgrade stops the official service |
+| Remove a setup-created Codex registration | `./setup remove-codex review`. Edited registrations are preserved. A private backup of existing settings stays in the Codex configuration directory |
+| Renew expired credentials | `./setup login` for the same account. Existing client tokens remain valid. Reopen documents after restart |
+| Switch accounts on the same site | `./setup switch-account newname`. Choose a new alphanumeric name, optionally with underscores or hyphens. Resolve outstanding recovery records first. Approval revokes old clients, keeps a private backup and creates one new read-only client |
+| Recover after an unknown save or rollback | Inspect the saved file. Run `./setup recover`, paste the affected file URL and type RESUME after review. Changes during review require another check. The original script is never replayed |
+| Stop or start | `./setup stop` and `./setup start`. Shutdown waits for work and saves |
+| Upgrade or roll back | Extract the new bundle in place. Run `./setup upgrade`. A failed startup or authenticated check triggers an attempt to restore the previous gateway image and Compose settings. Use `./setup rollback` for a manual rollback. Keep the previous Docker image and release archive |
 
-The default client name is default. Refresh client tools after permission changes. Editing enables official Plugin scripts that can manage and delete other teams, projects and files accessible to the account. Revoking a local client leaves Penpot's own MCP key intact. All clients share one account and scheduler. Use another installation directory and port for a different account.
+## Maintenance
 
-To migrate a manual deployment, back up private settings, finish active work and run `./setup adopt`. This retains the existing token and editing privileges. Keep the legacy `PENPOT_MCP_IMAGE` pin for Penpot 2.18. Rerunning setup preserves `.env`, logins and credentials. Keep all of `.state` and `.env` private. Gateway updates leave Penpot and its database untouched.
+- Keep one site and account per installation. The initial client is named default. After switching accounts, specify the new name for `connect`, `codex`, `export` and permission commands. Use distinct credentials for each agent. They share one scheduler, with sequential operations across all pages of a file. Idle browsers close after ten minutes. On a small host consider setting `PENPOT_MAX_WORKERS=1` in `.env`, then run `./setup stop` and `./setup start`.
+- Protect `.env` and all of `.state`. Include `.state/recovery` in backups. Avoid replacing session files manually or deleting recovery records. Restarting does not clear paused writes. Removing a client does not revoke the upstream Penpot key.
+- For a manual deployment check the site version and keep any required older `PENPOT_MCP_IMAGE`. After pending work finishes, run `./setup adopt`. Type KEEP to retain existing editing access. Setup backs up configuration and reuses the credential. Ordinary reruns preserve settings. Updating this gateway does not upgrade Penpot or the database.
+- The default targets Penpot 2.20.0. First-time editing needs the pinned official MCP image. For 2.18.6 set `PENPOT_MCP_IMAGE=penpotapp/mcp@sha256:08292a1e3b6e0993a6eae8f6b6f5cdce6aa69023327511400b3dc8dd0f69c8fa` and `PENPOT_MCP_ROUTING=explicit` before enabling edits. Saved reads can remain available during plugin version mismatches.
