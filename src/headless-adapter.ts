@@ -20,6 +20,7 @@ interface Editor {
   page: Page;
   devtools?: CDPSession;
   ready: boolean;
+  nativeSave: boolean;
   lost: boolean;
   lostWrites: boolean;
   pending: boolean;
@@ -226,7 +227,8 @@ export class HeadlessAdapter implements DesignAdapter {
     const binding = this.binding(target);
     // execute_code checks identity inside the dispatched script, avoiding an
     // extra upstream round trip while still refusing edits in the wrong file.
-    if (this.editor?.ready && this.editor.target.url === target.url && (!verify || await this.matches(target))) return;
+    if (this.editor?.ready && this.editor.target.url === target.url &&
+      ((!verify && (!this.sessionRequired || this.session)) || await this.matches(target))) return;
     if (this.editor?.ready && this.editor.target.fileId === target.fileId && target.pageId && this.editor.target.url !== target.url) {
       const selected = await this.selectPage(this.editor.target, target);
       if (selected.isError) throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'Unable to select this handle\'s page. No user code ran. Use open_page to select the intended page explicitly.');
@@ -245,7 +247,7 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     try {
       const page = await this.context!.newPage();
-      const editor: Editor = { target, file: binding.file, page, ready: false, lost: false, lostWrites: false,
+      const editor: Editor = { target, file: binding.file, page, ready: false, nativeSave: false, lost: false, lostWrites: false,
         pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true };
       this.editor = editor;
       page.on('close', () => this.markLost(editor));
@@ -318,12 +320,18 @@ export class HeadlessAdapter implements DesignAdapter {
   private async matches(target: DocumentTarget) {
     await this.upstream();
     if (this.sessionRequired && !this.session) return false;
-    const result = await this.call('execute_code', { code: 'return {fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id, ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready"};' });
+    const result = await this.call('execute_code', { code: `return {
+      fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id,
+      ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready",
+      nativeSave: typeof penpot.waitForSave==="function"
+    };` });
     if (result.isError) return false;
     try {
       const text = result.content.find(c => c.type === 'text');
       const data = text?.type === 'text' ? JSON.parse(text.text).result : undefined;
-      return data?.ready && data.fileId === target.fileId && (!target.pageId || data.pageId === target.pageId);
+      if (!data?.ready || data.fileId !== target.fileId || (target.pageId && data.pageId !== target.pageId)) return false;
+      if (this.editor) this.editor.nativeSave = this.sessionRequired && data.nativeSave === true;
+      return true;
     } catch { return false; }
   }
 
@@ -374,8 +382,17 @@ export class HeadlessAdapter implements DesignAdapter {
   private async checkedCall(target: DocumentTarget, code: string, checkPage = true) {
     const marker = randomUUID();
     const expected = { fileId: target.fileId, pageId: checkPage ? target.pageId ?? null : null };
-    const guard = `if((typeof penpotMgmt!=="undefined" && penpotMgmt && penpotMgmt.workspace.status!=="ready") || penpot.currentFile?.id!==${JSON.stringify(target.fileId)}${checkPage && target.pageId ? ` || penpot.currentPage?.id!==${JSON.stringify(target.pageId)}` : ''}) return {gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}};`;
-    const result = await this.call('execute_code', { code: `${guard}\nreturn await (async()=>{\n${code}\n})();` });
+    const wrongFile = `(typeof penpotMgmt!=="undefined" && penpotMgmt && penpotMgmt.workspace.status!=="ready") || penpot.currentFile?.id!==${JSON.stringify(target.fileId)}`;
+    const wrongPage = checkPage && target.pageId ? ` || penpot.currentPage?.id!==${JSON.stringify(target.pageId)}` : '';
+    const mismatch = `{gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}}`;
+    // A global plugin can leave the workspace during a script. In that case
+    // the official handler may skip its save wait. Never acknowledge that edit.
+    const result = await this.call('execute_code', { code: `if(${wrongFile}${wrongPage}) return ${mismatch};
+const gatewayValue = await (async()=>{
+${code}
+})();
+if(${wrongFile}) return {...${mismatch},afterExecution:true};
+return gatewayValue;` });
     // Only decode the failure marker. Large successful reads keep the same
     // upstream shape and avoid an additional JSON parse or RPC.
     const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
@@ -383,11 +400,23 @@ export class HeadlessAdapter implements DesignAdapter {
       let value;
       try { value = JSON.parse(text.text).result; } catch { return result; }
       if (value?.gatewayContext === marker) {
+        if (value.afterExecution) {
+          await this.close(true);
+          throw new GatewayError('EXECUTION_UNKNOWN', 'The script left its workspace. Reopen and inspect the affected files before editing. Use open_document to change files.', true);
+        }
         const error = new GatewayError('DOCUMENT_CONTEXT_CHANGED',
           'No user code from this call ran. The editor no longer matches this handle. Use open_page(documentHandle, pageId) to select a page explicitly, or open_document with the intended editor URL for a new handle.', false,
           { expected, actual: value.actual });
         return { content: [{ type: 'text' as const, text: JSON.stringify(publicError(error)) }], isError: true };
       }
+    }
+    // The 2.20 integrated plugin awaits waitForSave after successful code
+    // in a ready workspace, even for deferred calls. A thrown script skips
+    // that wait and may have changed the file. Keep the fallback in that case.
+    const editor = this.editor;
+    if (editor?.nativeSave && !result.isError && !editor.lost && !editor.saves.size && !editor.saveFailed) {
+      editor.needsSaveCheck = false;
+      editor.pending = false;
     }
     return result;
   }
@@ -431,7 +460,8 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
     if (save === 'wait') await this.waitForSave();
     this.assertCertain(target);
-    return { ...result, _meta: { ...result._meta, saveState: save === 'wait' ? 'confirmed' : 'not_confirmed' } };
+    const confirmed = !result.isError && !this.editor?.pending && !this.editor?.needsSaveCheck;
+    return { ...result, _meta: { ...result._meta, saveState: confirmed ? 'confirmed' : 'not_confirmed' } };
   }
 
   async flush(target: DocumentTarget): Promise<CallToolResult> {

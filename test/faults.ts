@@ -87,14 +87,16 @@ async function browserLoss(loss: 'browser' | 'page', capacity = 2) {
     const gate = new Promise<void>(resolve => { release = resolve; });
     await adapter['context']!.route(/\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/,
       async route => { observed(); await gate; await route.continue().catch(() => {}); });
-    const result = await gateway.execute(first.documentHandle, create(marker), 'deferred');
-    assert.equal(result._meta?.saveState, 'not_confirmed');
+    // The 2.20 plugin is still waiting for the held save when the browser dies.
+    const interrupted = assert.rejects(gateway.execute(first.documentHandle, create(marker), 'deferred'),
+      e => e instanceof GatewayError && e.code === 'EXECUTION_UNKNOWN' && e.outcomeUnknown);
     let timer: NodeJS.Timeout;
     try {
       await Promise.race([savedRequest, new Promise((_, reject) => { timer=setTimeout(() => reject(new Error('save request not observed')), 20_000); })]);
     } finally { clearTimeout(timer!); }
     if (loss === 'browser') await adapter['browser']!.close();
     else await adapter['page']!.close();
+    await interrupted;
     if (capacity === 2) {
       assert.equal(data(await gateway.execute(other.documentHandle, 'return storage.faultIsolation;', 'deferred')).result, 42);
       assert.equal(otherAdapter['browser'], otherBrowser);
@@ -107,7 +109,6 @@ async function browserLoss(loss: 'browser' | 'page', capacity = 2) {
       await assert.rejects(gateway.flush(documentHandle), errorCode('SAVE_UNCONFIRMED'));
       await assert.rejects(gateway.execute(documentHandle, 'throw new Error("must not dispatch");'), errorCode('SAVE_UNCONFIRMED'));
     }
-    if (capacity === 2) await assert.rejects(gateway.closeDocument(first.documentHandle), errorCode('SAVE_UNCONFIRMED'));
     assert.equal(adapter['browser'], undefined); assert.equal(adapter['context'], undefined);
     const inspected = await gateway.inspect(first.documentHandle);
     // Keep the request blocked until the abandoned context is gone: closing

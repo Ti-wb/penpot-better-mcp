@@ -78,3 +78,20 @@ test('a session-aware sidecar cannot silently dispatch without the managed sessi
     {name: 'execute_code', arguments: {code:'legacy'}},
   ]);
 });
+
+test('only a clean native success clears the pending save barrier', async () => {
+  const target = {fileId:'file', url:'https://penpot.example'};
+  for (const scenario of ['legacy', 'modern', 'failed-request', 'in-flight', 'script-failure']) {
+    const adapter = new HeadlessAdapter(loadConfig({}));
+    const binding = adapter['binding'](target);
+    adapter['browser'] = {isConnected: () => true} as any;
+    adapter['context'] = {} as any;
+    adapter['editor'] = {file:binding.file, target, ready:true, page:{isClosed:()=>false},
+      nativeSave:scenario !== 'legacy', saveFailed:scenario === 'failed-request',
+      saves: new Set(scenario==='in-flight' ? [{}] : [])} as any;
+    adapter['client'] = {callTool:async () => scenario === 'script-failure' ? plugin('threw after edit') : text('{"result":1}')} as any;
+    const result = await adapter.execute(target,'return 1;', 'deferred');
+    assert.equal(result._meta?.saveState, scenario === 'modern' ? 'confirmed' : 'not_confirmed', scenario);
+    assert.equal(adapter['editor']!.pending, scenario !== 'modern', scenario);
+  }
+});

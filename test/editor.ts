@@ -71,16 +71,19 @@ async function batch() {
     const page=adapter['page']!;
     const saveRoute=/\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/;
     await page.context().route(saveRoute,async route=>{requested();await gate;await route.continue();});
-    const created=await adapter.execute(a,`const r=penpot.createRectangle();r.name=${JSON.stringify(marker)};return r.id;`,'deferred');
-    shapeId=value(created);assert.equal(created._meta?.saveState,'not_confirmed');
     let settled=false;
-    const pending=adapter.flush(a).then(r=>{settled=true;return r;});
+    const pending=adapter.execute(a,`const r=penpot.createRectangle();r.name=${JSON.stringify(marker)};return r.id;`,'deferred')
+      .finally(()=>{settled=true;});
     let timer:NodeJS.Timeout;
     try {await Promise.race([request,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Expected a backend save request')),20000);})]);}
     finally {clearTimeout(timer!);}
-    await new Promise(r=>setTimeout(r,1000));assert(!settled,'Flush must not succeed while the backend write is held');
-    release();assert(!((await pending).isError));await page.context().unroute(saveRoute);
-    check('deferred execution returns before persistence; flush waits for the held backend write');
+    await new Promise(r=>setTimeout(r,1000));assert(!settled,'Native save must wait for the held backend write');
+    release();
+    const created=await pending;
+    shapeId=value(created);assert.equal(created._meta?.saveState,'confirmed');
+    await page.context().unroute(saveRoute);
+    assert(!((await adapter.flush(a)).isError));
+    check('the official plugin waits for a held backend write even when the gateway accepts deferred mode');
     await adapter.close();await adapter.open(a);
     assert.equal(value(await adapter.execute(a,`return penpotUtils.findShapes(s=>s.id===${JSON.stringify(shapeId)}).length;`,'deferred')),1);
     check('flushed write survives a cold browser reopen exactly once');
@@ -105,18 +108,12 @@ async function batch() {
 
     // Simulate an unexpected workspace navigation between calls. The inline
     // identity guard must reject before the sentinel creation can run.
-    await adapter['page']!.goto(b.url,{waitUntil:'domcontentloaded'});
-    await adapter['page']!.getByTestId('mcp-btn').waitFor({timeout:60000});
-    // Use a fixed identity read to wait for the new page's plugin, without
-    // changing the adapter's cached binding to A.
-    let ready=false;
-    for(let i=0;i<80;i++){
-      if(await adapter['matches'](b)){ready=true;break;}
-      await new Promise(r=>setTimeout(r,250));
-    }
-    assert(ready);
+    // Navigate the connected tab without changing the adapter's cached binding to A.
+    const navigate = `await penpotMgmt.openFile(${JSON.stringify(b.fileId)});return penpotMgmt.workspace.fileId;`;
+    assert.equal(value(await adapter['call']('execute_code', {code: navigate})), b.fileId);
+    assert(await adapter['matches'](b));
     const wrong=await adapter.execute(a,'const s=penpot.createRectangle();s.name="must-not-exist-context-guard";return s.id;','deferred');
-    assert(wrong.isError);
+    assert(wrong.isError);assert.equal(body(wrong).code,'DOCUMENT_CONTEXT_CHANGED');
     await adapter.open(b);
     assert.equal(value(await adapter.execute(b,'return penpotUtils.findShapes(s=>s.name==="must-not-exist-context-guard").length;','deferred')),0);
     check('inline identity guard blocks writes after unexpected navigation');
@@ -125,6 +122,9 @@ async function batch() {
     await adapter.execute(a,`penpotUtils.findShapeById(${JSON.stringify(imageId)}).remove();return true;`);imageId=undefined;
     await adapter.execute(a,`penpotUtils.findShapeById(${JSON.stringify(shapeId)}).remove();return true;`);
     shapeId=undefined;
+    await assert.rejects(adapter.execute(a, navigate), {code: 'EXECUTION_UNKNOWN'});
+    await assert.rejects(adapter.flush(a), {code: 'SAVE_UNCONFIRMED'});
+    check('a script navigating away cannot confirm a save or continue through an old handle');
   } finally {
     release();
     if(shapeId){await adapter.execute(a,`const s=penpotUtils.findShapeById(${JSON.stringify(shapeId)});if(s)s.remove();return true;`).catch(()=>{});}
