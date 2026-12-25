@@ -42,7 +42,9 @@ See the [Linux guide](docs/linux.md) for SSH, other clients, upgrades, rollback,
 | `export_shape` | Export PNG, SVG or an original PNG image fill through the plugin |
 | `flush_document`, `close_document` | Confirm saving and release unused handles |
 
-[Official Penpot MCP](https://help.penpot.app/mcp/) handles session dispatch, the Plugin API, file management, native saving and rollback notices. This gateway handles URL routing, browser lifecycle, scheduling and recovery. Saved reads use Penpot's backend even if the official sidecar is offline. Editing, live layout and rendering need Chromium. Direct backend writes remain an [isolated experiment](docs/write-research.md).
+[Official Penpot MCP](https://help.penpot.app/mcp/) handles session dispatch, the Plugin API, file management, native saving and rollback notices. This gateway handles URL routing, browser lifecycle, scheduling and recovery. Saved reads use Penpot's backend even if the official sidecar is offline.
+
+**Use the current Browser mode for real-time collaboration.** All shipped edits use managed Chromium and the official plugin. You can close your own browser. The [Browserless Write experiment](docs/write-research.md) assumes only agents scheduled by one gateway write to the test file. Concurrent writes from a person, a second gateway or a background editor can overwrite changes. There is no user-facing switch for this experiment.
 
 ## Sharing with agents
 

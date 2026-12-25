@@ -42,7 +42,9 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `export_shape` | 以官方外掛匯出 PNG、SVG 或 PNG 原始填圖 |
 | `flush_document`、`close_document` | 確認儲存、釋放不再使用的文件連線 |
 
-[Penpot 官方 MCP](https://help.penpot.app/mcp/) 負責 session 派送、Plugin API、檔案管理、原生儲存與回滾通知。本專案負責連結定位、瀏覽器生命週期、排程與復原。已儲存內容透過 Penpot 後端讀取，唯讀模式即使未啟動官方 MCP 仍可使用。編輯、即時排版與渲染需要 Chromium。後端直接寫入仍限於[隔離研究](docs/write-research.zh-TW.md)。
+[Penpot 官方 MCP](https://help.penpot.app/mcp/) 負責 session 派送、Plugin API、檔案管理、原生儲存與回滾通知。本專案負責連結定位、瀏覽器生命週期、排程與復原。已儲存內容透過 Penpot 後端讀取，唯讀模式即使未啟動官方 MCP 仍可使用。
+
+**需要即時共編時，沿用目前的 Browser 模式。** 所有正式編輯都透過受管 Chromium 和官方外掛執行，你仍可關掉自己的瀏覽器。[Browserless Write 實驗](docs/write-research.zh-TW.md)的前提是只有同一個 Gateway 排程的 Agent 寫入測試文件。真人、其他 Gateway 或背景編輯器同時寫入可能互相覆蓋。這項實驗沒有一般使用者開關。
 
 ## 多個 Agent 共用
 

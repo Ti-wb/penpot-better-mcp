@@ -34,6 +34,9 @@ npm run test:reads
 | `npm run test:faults` | Browser loss, timeouts, startup, shutdown under load, recovery reads and retry. Use only the local fixture |
 | `npm run test:reads` | Team and project discovery, conditional reads, matching 3,000-shape scans, second page, selective results and write visibility |
 | `npm run test:research` | [Disposable team study](write-research.md) of team search, permission revocation, text updates, stale revisions, collaboration and snapshot restore. Restricted to the local fixture |
+| `npm run test:write-agents` | Browserless FIFO, stale plans, cross-file overlap and lost acknowledgement |
+| `npm run bench:write`, `npm run bench:write-agents` | [Matched write measurements](write-research.md) for single and bulk rectangle edits and bursts from eight simulated agents. Run sequentially and allow several minutes |
+| `npm run test:write-design` | Compare rectangles, flex spacing, text positions, component propagation and overrides on reopen. Save PNGs and a difference report |
 | `npm run test:isolation` | Linux browser memory and disconnect impact with independent and shared Chromium |
 | `npm run test:load`, `npm run test:reclamation`, `npm run test:diagnostics` | [Performance](performance.md), saturation, persistence, explicit and idle release and logging overhead |
 

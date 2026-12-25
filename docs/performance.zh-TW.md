@@ -2,6 +2,10 @@
 
 [English](performance.md) · **繁體中文** · [首頁](../README.zh-TW.md)
 
+## 寫入比較（隔離實驗）
+
+[Browserless Write 實測](write-research.zh-TW.md)比較相同的建立、改名及換色工作，包含儲存和讀回驗證。另列 8 個 Agent 同檔操作、Chromium 記憶體，以及 Auto Layout、文字與元件的正確性差異。正式工具仍由外掛寫入。
+
 ## 已儲存內容與即時編輯器
 
 在隔離的 Penpot 2.20.0 站點執行 `npm run test:reads`。同一頁 3,000 個矩形，比對 ID、名稱、座標與尺寸，每批 1,000 個。已啟動的 Gateway 各冷讀一次，只有外掛路徑包含開啟編輯器的時間。交錯暖讀各 12 次，這個樣本數下 p95 即最慢一次。

@@ -34,6 +34,9 @@ npm run test:reads
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
 | `npm run test:reads` | 團隊與專案清單、條件讀取、3,000 圖形同欄位比較、第二頁、局部讀取與寫後可見性 |
 | `npm run test:research` | [臨時團隊實驗](write-research.zh-TW.md)，驗證團隊搜尋、撤權、文字修改、過期版本、協作與還原歷史版本。限本機測試站 |
+| `npm run test:write-agents` | 無瀏覽器的同檔排程、過期計畫、跨檔並行與寫入回應遺失 |
+| `npm run bench:write`、`npm run bench:write-agents` | [寫入實測](write-research.zh-TW.md)。分別比較矩形批次、單一物件及 8 個模擬 Agent 同檔連續修改。依序執行，需數分鐘 |
+| `npm run test:write-design` | 重開檔案比對矩形、Flex 間距、文字位置、元件同步和覆寫。保存 PNG 與差異報告 |
 | `npm run test:isolation` | Linux 獨立及共用 Chromium 的記憶體與中斷範圍 |
 | `npm run test:load`、`npm run test:reclamation`、`npm run test:diagnostics` | [效能](performance.zh-TW.md)、超載、持久化、主動與閒置回收、紀錄開銷 |
 

@@ -2,6 +2,10 @@
 
 **English** · [繁體中文](performance.zh-TW.md) · [README](../README.md)
 
+## Write measurements in isolation
+
+The [Browserless Write study](write-research.md) compares matched creation, rename and fill operations through save and readback. It also covers eight agents editing one file, Chromium memory and differences in layout, text and components. Shipped edits still use the plugin.
+
 ## Saved reads and live editor scans
 
 On an isolated Penpot 2.20.0 instance, `npm run test:reads` compared 3,000 rectangles with matching IDs, names, coordinates and dimensions, in batches of 1,000. Cold scans ran once per path inside a running gateway. Only the Plugin path launches an editor. Warm scans alternated for 12 samples each. With that sample count the 95th percentile equals the slowest sample.
