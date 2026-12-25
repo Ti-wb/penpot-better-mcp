@@ -3,7 +3,8 @@ import { currentClient } from './access.js';
 import { type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
-import { parseDocument } from './document.js';
+import { batchSchema, type BatchInput } from './changes.js';
+import { parseDocument, targetPage } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 import { WorkerPool } from './worker-pool.js';
@@ -12,6 +13,8 @@ import type { ListOptions, ReadOptions, SavedDocumentReader } from './backend-re
 export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 'execute' | 'flush' | 'export' | 'documentation' | 'closeDocument' | 'shutdown'> & {
   read?: (url: string, options?: ReadOptions) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
+  apply?: (input: BatchInput, signal?: AbortSignal) => ReturnType<DocumentWorker['applyBatch']>;
+  queuedByUrl?: (url: string, queueId: string, cancel: boolean) => unknown;
   queued?: (handle: string, queueId:string, cancel:boolean) => unknown;
   status?: (url?: string) => Promise<Record<string,unknown>>;
 };
@@ -30,12 +33,28 @@ export class Gateway implements GatewayApi {
   private drained?: () => void;
   private closing?: Promise<void>;
   private maintenance?: Promise<unknown>;
+  readonly apply?: GatewayApi['apply'];
   readonly list?: SavedDocumentReader['list'];
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
     private readonly reader?: SavedDocumentReader,
     private readonly journal = reader ? new RecoveryJournal(baseUrl) : undefined) {
     this.pool = new WorkerPool(maxWorkers, diagnostics);
+    if (reader?.changes) {
+      this.apply = async (input, signal) => {
+        const result = batchSchema.safeParse(input);
+        if (!result.success) throw new GatewayError('INVALID_BATCH', 'Check the operations and batch parameters.');
+        const batch = result.data;
+        let target = parseDocument(batch.url, this.baseUrl);
+        if (batch.pageId && target.pageId && batch.pageId !== target.pageId)
+          throw new GatewayError('INVALID_PAGE', 'The supplied pageId conflicts with the URL.');
+        if (batch.pageId) target = targetPage(target, batch.pageId);
+        const fileId = target.fileId;
+        return this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
+          entry => entry.worker.applyBatch(target, batch, signal, () =>
+            [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources)));
+      };
+    }
     const list = reader?.list?.bind(reader);
     if (list) {
       this.list = (options: ListOptions = {}) => this.admit('list_documents', () =>
@@ -184,6 +203,13 @@ export class Gateway implements GatewayApi {
     });
     return this.dispatch('execute_code', () => this.target(handle), e => e.worker.execute(handle, code, save, options));
   }
+  queuedByUrl(url: string, queueId: string, cancel: boolean) {
+    const { fileId } = parseDocument(url, this.baseUrl);
+    const queue = this.workers.get(this.key(fileId))?.worker.queue;
+    if (!cancel) return queue?.status(queueId) ?? { state: 'absent', ahead: 0 };
+    if (!queue) throw new GatewayError('NOT_QUEUED', 'No waiting job. Check the saved result before submitting a new edit.');
+    return queue.cancel(queueId);
+  }
   queued(handle:string, queueId:string, cancel:boolean) {
     const queue=this.target(handle).worker.queue;
     return cancel ? queue.cancel(queueId) : queue.status(queueId);
@@ -223,7 +249,7 @@ export class Gateway implements GatewayApi {
       if (part.type === 'text') canEdit = JSON.parse(part.text).canEdit ?? 'unchecked';
     }) : 'unchecked';
     const worker = file ? this.workers.get(this.key(file.fileId)) : undefined;
-    return {login, read, upstream, editor: worker?.adapter.editorStatus ?? 'unchecked',
+    return {login, read, upstream, writeMode: this.reader?.changes?.writeMode, editor: worker?.adapter.editorStatus ?? 'unchecked',
       fileRead: access, fileEdit: canEdit, recovery: file && access==='ok' ? await this.journal?.lookup(file.fileId) : undefined, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
         : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before editing.'} : {})};

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
 import { gatewayInstructions } from './instructions.js';
+import { batchSchema } from './changes.js';
 import { listOptionsSchema, readOptionsSchema } from './backend-reader.js';
 
 function json(value: unknown): CallToolResult { return { content: [{ type: 'text', text: JSON.stringify(value) }] }; }
@@ -44,6 +45,14 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
   }, safe(async ({url}) => json({ connection: 'connected', access: principal.role, clientActivity:activity, ...await gateway.status?.(url) })));
   // Build only the allowed handlers. A client cannot bypass this by skipping tools/list.
   if (principal.role === 'read') return server;
+  if (gateway.apply) server.registerTool('apply_changes', {
+    description: 'Apply 1–1000 edits to one saved page by workspace URL. Use a real shape UUID, or create_rectangle with a $tempId such as $box and refer to it as id in later rename/set_fill operations. set_fill replaces all fills with one opaque #RRGGBB. set_text replaces the entire text with a single line. set_flex_gap edits a Flex board. Last value per field wins. Use dryRun to preflight, then pass expectedSnapshotId. Auto assumes only agents on this gateway edit the file. Use mode=browser for live collaboration. A batch runs on one route. Plugin failures may be partial. Never replay an uncertain write.',
+    inputSchema: batchSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, safe(async (args, signal) => {
+    const outcome = await gateway.apply!(args, signal);
+    return { ...json(outcome), ...(!outcome.dryRun ? { _meta: { saveState: 'confirmed' } } : {}) };
+  }));
   server.registerTool('open_document', { description: 'Open an editor file URL in a managed headless browser. Returns a handle bound to the file and to page-id when the URL specifies it. Use open_page to select another page with a new handle.', inputSchema: { url: z.string().max(4096) }, annotations: { readOnlyHint: true, openWorldHint: true } }, safe(async args => {
     const opened = await gateway.open(args.url);
     return { ...json(opened), ...(opened.result.isError ? { isError: true } : {}) };
@@ -60,9 +69,15 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     annotations: {readOnlyHint:false,destructiveHint:true,idempotentHint:false},
   }, safe(({documentHandle,code,save,...options},signal) => gateway.execute(documentHandle,code,save,{...options,signal})));
   if (gateway.queued) server.registerTool('queued_edit', {
-    description: 'Inspect a pending queueId for this document, or cancel it only before dispatch. An absent ID does not indicate whether the edit ran.',
-    inputSchema: { ...handle, queueId:z.string().uuid(), cancel:z.boolean().default(false) },
-  }, safe(async args=>json(gateway.queued!(args.documentHandle,args.queueId,args.cancel))));
+    description: 'Inspect or cancel your waiting edit using the apply_changes URL or an execute_code documentHandle. An absent ID does not indicate whether the edit ran.',
+    inputSchema: { url: z.string().max(4096).optional(), documentHandle: handle.documentHandle.optional(),
+      queueId: z.string().uuid(), cancel: z.boolean().default(false) },
+  }, safe(async args => {
+    if (args.url !== undefined && !args.documentHandle && gateway.queuedByUrl)
+      return json(gateway.queuedByUrl(args.url, args.queueId, args.cancel));
+    if (args.documentHandle && args.url === undefined) return json(gateway.queued!(args.documentHandle, args.queueId, args.cancel));
+    throw new GatewayError('INVALID_TARGET', 'Supply a URL or a documentHandle, but not both.');
+  }));
   server.registerTool('flush_document', { description: 'Wait for prior deferred edits to finish saving before reporting a batch complete. Page switching, worker eviction and normal close also flush automatically.', inputSchema: handle }, safe(args => gateway.flush(args.documentHandle)));
   server.registerTool('export_shape', { description: 'Export a shape, selection or page through the official MCP tool. mode=fill returns the original image fill (PNG only); shape is the default. SVG is returned as text.', inputSchema: { ...handle, shapeId: z.union([z.string().uuid(),z.enum(['page','selection'])]), format: z.enum(['png', 'svg']).default('png'), mode: z.enum(['shape','fill']).default('shape') }, annotations: { readOnlyHint: true } }, safe(args => {
     if(args.mode==='fill' && args.format!=='png')throw new GatewayError('INVALID_EXPORT','Image fill export supports PNG only.');

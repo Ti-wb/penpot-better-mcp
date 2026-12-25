@@ -3,6 +3,15 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { batchSchema, directChanges, planBatch, rootId, verifyBatch, type Snapshot } from '../src/changes.js';
 import { loadConfig } from '../src/config.js';
+import { clientContext } from '../src/access.js';
+import { Gateway } from '../src/gateway.js';
+import type { ChangeStore, BatchInput } from '../src/changes.js';
+import type { DesignAdapter } from '../src/adapter.js';
+import { GatewayError } from '../src/errors.js';
+import { RecoveryJournal } from '../src/recovery.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const id = randomUUID(), text = randomUUID(), board = randomUUID();
 const before: Snapshot = {
@@ -70,4 +79,105 @@ test('one complex operation routes the whole batch and browser-only policy canno
   assert.throws(() => planBatch({ ...batch, mode: 'browserless' }, before, true, false), { code: 'BROWSER_REQUIRED' });
   assert.equal(loadConfig({ PENPOT_WRITE_MODE: 'browser' }).writeMode, 'browser');
   assert.throws(() => loadConfig({ PENPOT_WRITE_MODE: 'invalid' }));
+});
+
+const site = new URL(url).origin;
+const link = site + '/#/workspace?team-id=' + randomUUID() + '&file-id=' + before.fileId;
+const input: BatchInput = { url: link, operations: [{ type: 'rename', id, name: 'New' }] };
+const unexpected = async (): Promise<never> => assert.fail('Unexpected browser activity');
+function gateway(changes: ChangeStore, adapter: Partial<DesignAdapter> = {}, journal?: RecoveryJournal) {
+  return new Gateway(() => ({
+    hasResources: false, open: unexpected, openPage: unexpected, execute: unexpected, flush: unexpected,
+    documentation: unexpected, exportShape: unexpected, flushPending: async () => {}, release() {}, close: async () => {},
+    ...adapter,
+  }), site, 60000, undefined, 1, { changes, clear() {}, read: async () => ({
+    content: [{ type: 'text', text: JSON.stringify({ snapshotId: before.snapshotId }) }],
+  }) }, journal);
+}
+
+test('queue admission, inspection and cancellation by URL stay scoped to the client before dispatch', async t => {
+  let release!: () => void, start!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { start = resolve; });
+  let submissions = 0;
+  const g = gateway({
+    writeMode: 'auto',
+    snapshot: async () => {
+      const value = structuredClone(before);
+      if (submissions) { value.objects[id].name = 'New'; value.revn++; }
+      return value;
+    },
+    submit: async () => { submissions++; start(); await hold; },
+  });
+  t.after(async () => { release(); await g.shutdown(); });
+  const firstId = randomUUID(), nextId = randomUUID();
+  const first = g.apply!({ ...input, queueId: firstId });
+  await started;
+  assert.throws(() => g.queuedByUrl(link, firstId, true), { code: 'ALREADY_DISPATCHED' });
+  const next = g.apply!({ ...input, queueId: nextId });
+  assert.deepEqual(g.queuedByUrl(link, nextId, false), { state: 'waiting', ahead: 1 });
+  clientContext.run('other', () => {
+    assert.deepEqual(g.queuedByUrl(link, nextId, false), { state: 'absent', ahead: 0 });
+    assert.throws(() => g.queuedByUrl(link, nextId, true), { code: 'NOT_QUEUED' });
+  });
+  await assert.rejects(g.apply!({ ...input, queueId: nextId }), { code: 'ALREADY_QUEUED' });
+  assert.deepEqual(g.queuedByUrl(link, nextId, true), { cancelled: true });
+  const abort = new AbortController();
+  const cancelled = g.apply!(input, abort.signal);
+  abort.abort();
+  const pending = [next, cancelled].map(r => assert.rejects(r, { code: 'CANCELLED' }));
+  release();
+  await Promise.all([first, ...pending]);
+  assert.equal(submissions, 1);
+  assert.equal((await g.pendingReviews()).count, 0);
+});
+
+test('uncertain backend, missing verification or partial plugin results pause later work across restart without replay', async t => {
+  for (const failure of ['lost', 'readback', 'plugin']) {
+    const dir = await mkdtemp(join(tmpdir(), 'penpot-change-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    let submissions = 0, scripts = 0;
+    const make = () => gateway({
+      writeMode: failure === 'plugin' ? 'browser' : 'auto',
+      snapshot: async () => before,
+      submit: async () => {
+        submissions++;
+        if (failure === 'lost') throw new Error('lost');
+      },
+    }, { execute: async () => {
+      scripts++;
+      return { isError: true, content: [{ type: 'text', text: 'Partial script failure' }] };
+    } }, new RecoveryJournal(site, dir));
+    const g = make();
+    const [first, second] = [g.apply!(input), g.apply!(input)];
+    await Promise.all([
+      assert.rejects(first, { code: 'SAVE_UNCONFIRMED', outcomeUnknown: true }),
+      assert.rejects(second, { code: 'RECOVERY_REQUIRED' }),
+    ]);
+    await g.shutdown();
+    const restarted = make();
+    await assert.rejects(restarted.apply!(input), { code: 'RECOVERY_REQUIRED' });
+    assert.equal((await restarted.pendingReviews()).count, 1);
+    assert((await restarted.read(link))._meta?.recovery);
+    assert.equal(scripts, failure === 'plugin' ? 1 : 0);
+    assert.equal(submissions + scripts, 1);
+    await restarted.shutdown();
+  }
+});
+
+test('known refusals do not block a later plan, and activation races do not dispatch a script', async () => {
+  let snapshots = 0;
+  const g = gateway({
+    writeMode: 'auto',
+    snapshot: async () => ++snapshots === 3 ? { ...before, snapshotId: '9'.repeat(64) } : before,
+    submit: async () => { throw new GatewayError('EDIT_DENIED', 'Denied'); },
+  });
+  try {
+    await assert.rejects(g.apply!({ ...input, url: 'https://other.example/' }), { code: 'SITE_NOT_ALLOWED' });
+    await assert.rejects(g.apply!({ ...input, url: link + '&page-id=' + before.pageId, pageId: randomUUID() }), { code: 'INVALID_PAGE' });
+    await assert.rejects(g.apply!(input), { code: 'EDIT_DENIED' });
+    await assert.rejects(g.apply!({ ...input, mode: 'browser' }), { code: 'WRITE_CONFLICT' });
+    assert((await g.apply!({ ...input, dryRun: true })).dryRun);
+    assert.equal((await g.pendingReviews()).count, 0);
+  } finally { await g.shutdown(); }
 });

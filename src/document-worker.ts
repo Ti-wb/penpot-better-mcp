@@ -1,3 +1,5 @@
+import { conflict, directChanges, planBatch, pluginCode, unconfirmed, verifyBatch,
+  type Batch, type IdMap, type Plan, type Snapshot } from './changes.js';
 import type { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
 import { checkCancelled, FileQueue, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
@@ -67,7 +69,8 @@ export class DocumentWorker {
         else if (operation!=='read_document' && operation!=='close_document')
           await this.recovery!.journal.assertReady(this.recovery!.fileId);
         return await this.diagnostics.run(operation, queuedAt, queuedAhead,
-          () => this.protect(()=>this.scheduler ? this.scheduler.run(operation, task) : task()), this.scheduler?.id);
+          // apply_changes acquires a browser slot only after selecting the route inside this FIFO.
+          () => this.protect(()=>this.scheduler && operation !== 'apply_changes' ? this.scheduler.run(operation, task) : task()), this.scheduler?.id);
       }
       finally {
         if (usesEditor) { this.pending--; this.scheduleIdle(); }
@@ -123,6 +126,82 @@ export class DocumentWorker {
       } catch (error) { this.adapter.release(target); throw error; }
     });
   }
+  applyBatch(target: DocumentTarget, batch: Batch, signal: AbortSignal | undefined, liveEditor: () => boolean) {
+    const job: QueuedEdit = { state: 'waiting', owner: currentClient(), id: batch.queueId, signal };
+    return this.serial('apply_changes', async () => {
+      const store = this.reader!.changes!;
+      await this.drainEditor();
+      checkCancelled(job);
+      const before = await store.snapshot(target);
+      const plan = planBatch(batch, before, store.writeMode === 'browser', liveEditor());
+      checkCancelled(job);
+      const info = {
+        fileId: before.fileId, pageId: before.pageId, route: plan.route, reason: plan.reason,
+        operationCount: batch.operations.length, targetCount: plan.patches.length,
+      };
+      if (batch.dryRun) return { ...info, dryRun: true, snapshotId: before.snapshotId };
+      const page = targetPage(target, before.pageId);
+      const dispatch = async () => {
+        const verified = await this.commitBatch(page, before, plan, job);
+        return { ...info, ...verified, dryRun: false, saveState: 'confirmed' as const };
+      };
+      if (plan.route === 'browserless') return dispatch();
+      const browser = async () => {
+        checkCancelled(job);
+        try {
+          await this.adapter.prepareExecution?.(page);
+          // A cold launch can take seconds. Recheck after activation and before the first setter.
+          const current = await store.snapshot(page);
+          if (current.snapshotId !== before.snapshotId) throw conflict();
+          return await dispatch();
+        } finally { this.adapter.release(page); }
+      };
+      return this.scheduler ? this.scheduler.run('apply_changes', browser) : browser();
+    }, job);
+  }
+
+  private async commitBatch(page: DocumentTarget, before: Snapshot, plan: Plan, job: QueuedEdit) {
+    const store = this.reader!.changes!;
+    const direct = plan.route === 'browserless' ? directChanges(plan) : undefined;
+    const code = direct ? undefined : pluginCode(plan);
+    checkCancelled(job);
+    await this.recovery?.journal.begin(page.fileId, this);
+    let ids: IdMap;
+    try {
+      checkCancelled(job);
+      job.state = 'dispatched';
+      if (direct) {
+        await store.submit(before, direct.changes);
+        ids = direct.tempIdToRealId;
+      } else {
+        this.queue.defer(this, () => this.drainEditor());
+        const result = await this.adapter.execute(page, code!, 'wait');
+        const item = result.content.find(part => part.type === 'text');
+        const body = item?.type === 'text' ? JSON.parse(item.text) : undefined;
+        if (result.isError && body?.outcomeUnknown === false &&
+            ['BUSY', 'PLUGIN_UNAVAILABLE', 'DOCUMENT_CONTEXT_CHANGED'].includes(body.code))
+          throw new GatewayError(body.code, 'The plugin could not start this batch. No changes ran.');
+        if (result.isError || result._meta?.saveState !== 'confirmed') throw unconfirmed();
+        if (body?.result?.conflict) throw conflict();
+        ids = body?.result?.ids;
+        if (!ids || typeof ids !== 'object' || Array.isArray(ids)) throw unconfirmed();
+      }
+    } catch (error) {
+      if (!(error instanceof GatewayError)) throw unconfirmed();
+      if (!error.outcomeUnknown) await this.saved();
+      throw error;
+    } finally {
+      this.reader!.invalidate?.(page.fileId);
+    }
+    let after: Snapshot, shapeIds: string[];
+    try {
+      after = await store.snapshot(page);
+      shapeIds = verifyBatch(before, after, plan, ids);
+    } catch { throw unconfirmed(); }
+    await this.saved();
+    return { snapshotId: after.snapshotId, revision: after.revn, tempIdToRealId: ids, shapeIds };
+  }
+
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
     const job: QueuedEdit = {state:'waiting',owner:currentClient(),id:options.queueId,signal:options.signal};
     return this.serial('execute_code', async () => {
