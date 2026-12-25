@@ -20,6 +20,7 @@ npm run test:setup
 npm run test:editor
 npm run test:faults
 npm run test:acceptance
+npm run test:changes
 npm run test:reads
 ```
 
@@ -34,6 +35,7 @@ npm run test:reads
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
 | `npm run test:reads` | 團隊與專案清單、條件讀取、3,000 圖形同欄位比較、第二頁、局部讀取與寫後可見性 |
 | `npm run test:research` | [臨時團隊實驗](write-research.zh-TW.md)，驗證團隊搜尋、撤權、文字修改、過期版本、協作與還原歷史版本。限本機測試站 |
+| `npm run test:changes` | 隔離的 HTTP MCP 驗收。磁碟復原紀錄、8 組編輯憑證與 1 組唯讀憑證、同檔衝突、1,000 個矩形、兩個圖層同批修改、強制外掛、橫排與直排 Flex、文字與本地元件實例。`apply-changes.json` 記錄單次結果 |
 | `npm run test:write-agents` | 無瀏覽器的同檔排程、過期計畫、跨檔並行與寫入回應遺失 |
 | `npm run bench:write`、`npm run bench:write-agents` | [寫入實測](write-research.zh-TW.md)。分別比較矩形批次、單一物件及 8 個模擬 Agent 同檔連續修改。依序執行，需數分鐘 |
 | `npm run test:write-design` | 重開檔案比對矩形、Flex 間距、文字位置、元件同步和覆寫。保存 PNG 與差異報告 |

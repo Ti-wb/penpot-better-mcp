@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -11,14 +14,17 @@ import { Diagnostics } from '../src/diagnostics.js';
 import { Gateway } from '../src/gateway.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { createHttpApp } from '../src/http.js';
+import { RecoveryJournal } from '../src/recovery.js';
 import { body, data, writeReport } from './support.js';
 import { isolatedTeam } from './write/fixture.js';
 
 const team = await isolatedTeam();
+const recoveryDir = await mkdtemp(join(tmpdir(), 'penpot-batch-recovery-'));
 const events: Record<string, unknown>[] = [];
 const diagnostics = new Diagnostics(e => events.push(e));
 const gateway = new Gateway(() => new HeadlessAdapter(team.config, diagnostics), team.config.baseUrl,
-  600000, diagnostics, 2, new BackendReader(team.config, diagnostics));
+  600000, diagnostics, 2, new BackendReader(team.config, diagnostics),
+  new RecoveryJournal(team.config.baseUrl, recoveryDir));
 const accounts = Array.from({ length: 9 }, (_, i) => ({
   name: 'agent' + i, role: i === 8 ? 'read' as const : 'edit' as const, token: randomUUID(),
 }));
@@ -160,15 +166,26 @@ try {
   assert.equal(row[ids.$row].shapes?.length, 3);
   assert.equal(row[ids.$copy].shapeRef, parts.source);
   assert.equal(row[ids.$copy].name, 'Linked swatch');
-  assert.equal(Math.round(row[ids.$label].x - row[ids.$icon].x - row[ids.$icon].width), 16);
+  const columnGap = Math.round(row[ids.$label].x - row[ids.$icon].x - row[ids.$icon].width);
+  const rowGap = Math.round(row[ids.$bottom].y - row[ids.$top].y - row[ids.$top].height);
+  assert.equal(columnGap, 16);
   assert.equal(Math.round(row[ids.$copy].x - row[ids.$label].x - row[ids.$label].width), 16);
-  assert.equal(Math.round(row[ids.$bottom].y - row[ids.$top].y - row[ids.$top].height), 12);
+  assert.equal(rowGap, 12);
   assert.equal(row[ids.$title].y, 620);
   assert.equal((await gateway.pendingReviews()).count, 0);
+  assert.deepEqual(await readdir(recoveryDir), []);
   console.log('PASS forced browser, live editor guard, mixed layout, typography and instance synchronization');
-  await writeReport('apply-changes.json', { at: new Date().toISOString(), metrics, status: 'passed' });
+  await writeReport('apply-changes.json', {
+    at: new Date().toISOString(), status: 'passed', transport: 'HTTP MCP', recovery: 'disk',
+    metrics, samples: 1,
+    browserless: { clients: batches.length, created: bulk.shapeIds.length, edited: edited.shapeIds.length,
+      revisionDelta: edited.revision - bulk.revision, conflicts: competing.filter(r => r.isError).length },
+    browser: { columnGap, rowGap, fontSize: positions[0].fontSize, linkedInstance: row[ids.$copy].shapeRef === parts.source },
+  });
 } finally {
   await Promise.allSettled(clients.map(c => c.close()));
   server.close();
-  try { await gateway.shutdown(); } finally { await team.cleanup(); }
+  try { await gateway.shutdown(); } finally {
+    try { await team.cleanup(); } finally { await rm(recoveryDir, { recursive: true, force: true }); }
+  }
 }
