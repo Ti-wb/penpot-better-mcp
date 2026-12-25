@@ -245,3 +245,43 @@ test('selective reads are scoped, fresh and cannot masquerade as snapshots',asyn
     assert.equal(log.length,7);
   }finally{await f.close();}
 });
+
+test('write snapshots check team and edit access, submit once and require an unambiguous acknowledgement', async () => {
+  let editable = false, posts = 0;
+  const f = await fixture(async (input, init) => {
+    assert.equal(init?.redirect, 'error');
+    const h = new Headers(init?.headers);
+    assert.equal(h.get('cookie'), 'auth-token=synthetic-session');
+    assert(!h.has('if-none-match'));
+    if (String(input).endsWith('/get-file'))
+      return Response.json({ ...makeFile(), version: 67, permissions: { canEdit: editable }, teamId: id(0) }, { headers: { ETag: 'test' } });
+    assert.equal(String(input), base + '/api/rpc/command/update-file');
+    const req = JSON.parse(String(init?.body));
+    assert.equal(req.id, id(1));
+    assert.equal(req.changes[0].pageId, pageId);
+    assert.equal(req.vern, 0);
+    assert.equal(req.revn, 1);
+    const ack = { fileId: req.id, sessionId: req.sessionId, revn: 2 };
+    switch (++posts) {
+      case 1: return Response.json({ revn: 1, lagged: [ack] });
+      case 2: return Response.json({ revn: 1, lagged: [ack], rejected: { error: 'sensitive' } });
+      case 3: return Response.json({ revn: 1, lagged: [{ ...ack, sessionId: id(9) }] });
+      case 4: return Response.json({ revn: 1, lagged: [ack, ack] });
+      case 5: return new Response('private', { status: 403 });
+      default: throw Error('lost response');
+    }
+  });
+  try {
+    const store = f.reader.changes;
+    await assert.rejects(store.snapshot(target), code('EDIT_DENIED'));
+    editable = true;
+    await assert.rejects(store.snapshot(parseDocument(url().replace(id(0), id(9)), base)), code('DOCUMENT_UNAVAILABLE'));
+    await assert.rejects(store.snapshot({ ...target, pageId: id(42) }), code('INVALID_PAGE'));
+    const before = await store.snapshot(target);
+    const commit = () => store.submit(before, [{ type: 'mod-obj', id: id(10), operations: [{ type: 'set', attr: 'name', val: 'X' }] }]);
+    await commit();
+    for (const reason of ['SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED', 'EDIT_DENIED', 'SAVE_UNCONFIRMED'])
+      await assert.rejects(commit, code(reason));
+    assert.equal(posts, 6);
+  } finally { await f.close(); }
+});

@@ -1,11 +1,12 @@
 import { siteUrl } from './site.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { DocumentTarget } from './document.js';
 import { Diagnostics } from './diagnostics.js';
+import { rootId, unconfirmed, type ChangeStore, type Change, type Snapshot } from './changes.js';
 import { GatewayError } from './errors.js';
 
 export const readOptionsSchema = z.object({
@@ -30,6 +31,7 @@ export const listOptionsSchema = z.object({
 });
 export type ListOptions = z.input<typeof listOptionsSchema>;
 export interface SavedDocumentReader {
+  readonly changes?: ChangeStore;
   read(target: DocumentTarget, options?: ReadOptions): Promise<CallToolResult>;
   list?(options?: ListOptions): Promise<CallToolResult>;
   checkLogin?(): Promise<void>;
@@ -40,9 +42,8 @@ type ReadCommand = 'search-files' | 'get-file-stats' | 'get-file-tokens' | 'get-
 interface Cookie { name: string; value: string; domain: string; path: string; secure: boolean; expires: number; partitionKey?: string; }
 type ObjectData = Record<string, unknown>;
 interface PageData { id: string; name: string; objects: Record<string, ObjectData>; }
-interface FileData { id: string; name: string; revn: number; vern: number; data: { pages: string[]; pagesIndex: Record<string, PageData> }; }
+interface FileData { teamId?: string; version?: number; permissions?: { canEdit?: boolean }; id: string; name: string; revn: number; vern: number; data: { pages: string[]; pagesIndex: Record<string, PageData> }; }
 interface CachedFile { raw: Buffer; etag: string; snapshotId: string; }
-const rootId = '00000000-0000-0000-0000-000000000000';
 const defaultFields = ['id', 'name', 'type', 'parentId', 'frameId', 'x', 'y', 'width', 'height', 'rotation', 'hidden', 'shapes'];
 const maxResponseBytes = 32 * 1024 * 1024;
 const maxOutputBytes = 4 * 1024 * 1024;
@@ -75,8 +76,15 @@ export class BackendReader implements SavedDocumentReader {
   private authFingerprint?: string;
   private active = 0;
   private readonly waiting: (() => void)[] = [];
-  constructor(private readonly config: Pick<Config, 'baseUrl' | 'storageState' | 'timeoutMs'>,
-    private readonly diagnostics = new Diagnostics(), private readonly fetcher: typeof fetch = fetch) {}
+  readonly changes: ChangeStore;
+  constructor(private readonly config: Pick<Config, 'baseUrl' | 'storageState' | 'timeoutMs'> & Partial<Pick<Config, 'writeMode'>>,
+    private readonly diagnostics = new Diagnostics(), private readonly fetcher: typeof fetch = fetch) {
+    this.changes = {
+      writeMode: config.writeMode ?? 'auto',
+      snapshot: target => this.bounded(() => this.diagnostics.span('backendMs', () => this.snapshot(target))),
+      submit: (before, changes) => this.bounded(() => this.diagnostics.span('backendMs', () => this.submit(before, changes))),
+    };
+  }
 
   clear() { this.cache.clear(); this.cacheBytes = 0; this.authFingerprint = undefined; }
   private async bounded<T>(task: () => Promise<T>): Promise<T> {
@@ -186,6 +194,57 @@ export class BackendReader implements SavedDocumentReader {
       throw new GatewayError('BACKEND_UNAVAILABLE', 'Cannot read from the configured Penpot backend. Check connectivity and the local session.');
     }
   }
+  private snapshot(target: DocumentTarget): Promise<Snapshot> {
+    // Get current permissions and data, even if this account previously had an ETag.
+    this.invalidate(target.fileId);
+    return this.request('get-file', { id: target.fileId }, (raw, snapshotId) => {
+      const file = parseFile(raw, target.fileId);
+      const team = new URLSearchParams(new URL(target.url).hash.split('?')[1]).get('team-id');
+      if (!team || file.teamId !== team) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'Check the workspace team and file link.');
+      if (file.permissions?.canEdit !== true) throw new GatewayError('EDIT_DENIED', 'Penpot did not grant edit access to this file.');
+      const pageId = target.pageId ?? file.data.pages[0];
+      if (!identifier.safeParse(pageId).success || !file.data.pages.includes(pageId))
+        throw new GatewayError('INVALID_PAGE', 'The target page is not in this file.');
+      return { snapshotId, fileId: file.id, pageId, revn: file.revn, vern: file.vern,
+        version: file.version ?? -1, objects: file.data.pagesIndex[pageId].objects };
+    });
+  }
+
+  private async submit(before: Snapshot, changes: Change[]) {
+    const url = siteUrl(this.config.baseUrl, 'api/rpc/command/update-file');
+    const cookie = await this.cookieHeader(url);
+    const { fileId: id, pageId, revn, vern } = before;
+    const sessionId = randomUUID();
+    const body = JSON.stringify({ id, revn, vern, sessionId,
+      changes: changes.map(change => ({ ...change, pageId })) });
+    this.invalidate(id);
+    this.diagnostics.count('backendCalls');
+    // One ungrouped commit. Never retry a POST, redirect it, or fall back after dispatch.
+    try {
+      const response = await this.fetcher(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.timeoutMs), body,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Cookie: cookie },
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        if ([401, 403, 404].includes(response.status)) throw new GatewayError('EDIT_DENIED', 'Penpot refused access to the file.');
+        if ([400, 409, 413, 422, 429].includes(response.status))
+          throw new GatewayError('WRITE_REJECTED', 'Penpot rejected this batch. Check the saved design and file compatibility.', false, { status: response.status });
+        throw unconfirmed();
+      }
+      const raw = await this.download(response);
+      this.diagnostics.bytes(raw.length);
+      const result = JSON.parse(raw.toString('utf8'));
+      const ack = result?.lagged?.[0];
+      if (result?.rejected || result?.revn !== revn || !Array.isArray(result?.lagged) ||
+          result.lagged.length !== 1 || ack?.fileId !== id || ack.sessionId !== sessionId || ack.revn !== revn + 1)
+        throw unconfirmed();
+    } catch (error) {
+      if (error instanceof GatewayError && ['EDIT_DENIED', 'WRITE_REJECTED'].includes(error.code)) throw error;
+      throw unconfirmed();
+    }
+  }
+
   async checkLogin(): Promise<void> {
     await this.bounded(() => this.request('get-profile', {}, raw => {
       const user = parseJson(raw);

@@ -1,34 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { root, type Change, type Snapshot } from './fixture.js';
+import { rectangle } from '../../src/changes.js';
+import { root, type Snapshot } from './fixture.js';
 import { modify, type Plan } from './queue.js';
 
-const matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 const width = 32, height = 16;
 export const blue = '#2468ac', red = '#cd5041';
 export const fill = (fillColor: string) => [{ fillColor, fillOpacity: 1 }];
 
-// Independent of the editor. Deliberately limited to unrotated root rectangles.
-function rectangle(i: number): Change {
-  const id = randomUUID();
-  const x = (i % 40) * 40, y = Math.floor(i / 40) * 24;
-  return {
-    type: 'add-obj', id, parentId: root, frameId: root,
-    obj: {
-      id, parentId: root, frameId: root, type: 'rect', name: 'Box ' + i,
-      x, y, width, height, rotation: 0, transform: matrix, transformInverse: matrix,
-      points: [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }],
-      selrect: { x, y, width, height, x1: x, y1: y, x2: x + width, y2: y + height },
-      r1: 0, r2: 0, r3: 0, r4: 0, proportion: 1, proportionLock: false,
-      fills: fill(blue), strokes: [],
-    },
-  };
-}
-
 export function addBoxes(n: number): Plan {
   return before => {
     assert.equal(Object.keys(before.objects).length, 1);
-    const changes = Array.from({ length: n }, (_, i) => rectangle(i));
+    const changes = Array.from({ length: n }, (_, i) => rectangle(randomUUID(), 'Box ' + i, blue,
+      { x: (i % 40) * 40, y: Math.floor(i / 40) * 24, width, height }));
     return {
       changes,
       verify: after => {
