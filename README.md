@@ -2,7 +2,29 @@
 
 **English** · [繁體中文](README.zh-TW.md)
 
-Give your AI client a Penpot editor link to read pages and edit designs. The gateway can update independent rectangles directly. For layout, typography, components and exports, it opens the right tab on a Linux server and releases it when idle. You can close your own browser.
+Give your AI client a Penpot editor link to inspect pages, edit designs in batches or split work across agents. **You can close your own browser.** When an operation needs the editor, the gateway opens the right tab on a Linux server and releases it when idle.
+
+[Set up on Linux](#first-run-on-linux) · [Batch editing examples](docs/agent-guide.md#batch-edits)
+
+## How much time does it save?
+
+With the editor already open, direct reads saved **5.9 seconds per scan** of 3,000 rectangles' names, positions and sizes. Direct writes cut the time to recolor and save 1,000 rectangles from **2.24 seconds to 236 ms**.
+
+| Task | Official plugin in Chromium | Direct via Better MCP | Speedup |
+|---|---:|---:|---:|
+| First scan of 3,000 rectangles | 9.54 s | 302 ms | **31.6×** |
+| Rescan all 3,000 on the same page | 6.04 s | 129 ms | **46.8×** |
+| Look up one rectangle on that page | 1.73 s | 36 ms | **47.7×** |
+| Create 100 rectangles from a cold start | 8.26 s | 123 ms | **66.9×** |
+| Create 1,000 rectangles from a cold start | 18.68 s | 330 ms | **56.5×** |
+| Rename and recolor 100 rectangles | 442 ms | 90 ms | **4.9×** |
+| Recolor 1,000 rectangles | 2.24 s | 236 ms | **9.5×** |
+| Rename one rectangle out of 1,000 | 491 ms | 178 ms | **2.8×** |
+| Eight clients each rename a layer in one file (total) | 784 ms | 310 ms | **2.5×** |
+
+We tested both routes through the same gateway on local Penpot and official MCP 2.20.0. Cold browser timings include launching the editor. Direct calls use no Chromium. Each route had one cold scan, three cold creations per size and 12 trials for each remaining task. Repeated trials show the median. Writes include save confirmation. [Method, slowest times and reproduction steps](docs/performance.md)
+
+**Direct reads return saved data.** These write timings apply to independent root-level rectangles edited by agents on one gateway. Auto Layout, typography, components and image exports still use the official plugin. Choose Browser mode when people or other services edit the same file.
 
 ## First run on Linux
 
