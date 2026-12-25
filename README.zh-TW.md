@@ -2,7 +2,7 @@
 
 [English](README.md) · **繁體中文**
 
-把 Penpot 編輯器連結貼給 AI，就能查詢檔案與頁面。需要編輯或匯出時，Gateway 會在伺服器開啟正確的分頁，完成後自動回收。你可以關掉自己的瀏覽器。
+把 Penpot 編輯器連結貼給 AI，就能查詢頁面、修改設計。Gateway 可直接修改獨立矩形。需要排版、文字、元件或匯出時，會在伺服器開啟正確的分頁，閒置後自動回收。你可以關掉自己的瀏覽器。
 
 ## 在 Linux Server 第一次使用
 
@@ -36,6 +36,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `list_documents` | 列出團隊、專案、檔案與連結。支援跨專案搜尋與同名檔案路徑 |
 | `read_document` | 直接讀取已儲存的摘要、圖形、統計、設計 token、頁面或物件子樹 |
 | `gateway_status` | 檢查登入、讀取、官方 MCP、瀏覽器、佇列及選填檔案權限。以上三項開放唯讀連線 |
+| `apply_changes` | 使用文件連結預覽或執行批次修改。支援建立畫板、矩形、文字、元件實例及更新圖層 |
 | `open_document`、`inspect_document`、`open_page` | 依連結開啟背景編輯器、查看能力、切換到指定頁面 |
 | `high_level_overview`、`penpot_api_info` | 查詢官方 Plugin API 用法 |
 | `execute_code`、`queued_edit` | 執行受信任的外掛腳本、查詢或取消還在等待的工作 |
@@ -44,7 +45,9 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 
 [Penpot 官方 MCP](https://help.penpot.app/mcp/) 負責 session 派送、Plugin API、檔案管理、原生儲存與回滾通知。本專案負責連結定位、瀏覽器生命週期、排程與復原。已儲存內容透過 Penpot 後端讀取，唯讀模式即使未啟動官方 MCP 仍可使用。
 
-**需要即時共編時，沿用目前的 Browser 模式。** 所有正式編輯都透過受管 Chromium 和官方外掛執行，你仍可關掉自己的瀏覽器。[Browserless Write 實驗](docs/write-research.zh-TW.md)的前提是只有同一個 Gateway 排程的 Agent 寫入測試文件。真人、其他 Gateway 或背景編輯器同時寫入可能互相覆蓋。這項實驗沒有一般使用者開關。
+**只有 Agent 編輯時**，貼上文件連結並說「先預覽，把這 100 個矩形改成藍色」。[批次工具](docs/agent-guide.zh-TW.md#批次修改)會先驗證整批，獨立矩形可以直接寫入。文字、Auto Layout 和元件會自動交給官方外掛。無須開著自己的瀏覽器。
+
+**有人同時編輯時**，請告訴 Agent「這是共編文件，使用 Browser 模式」。也可由管理者設定 `PENPOT_WRITE_MODE=browser`。預設 `auto` 假設所有寫入都經過同一個 Gateway，無法阻止其他人或其他服務的變更被覆蓋。
 
 ## 多個 Agent 共用
 

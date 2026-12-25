@@ -10,7 +10,56 @@
 
 唯讀連線也可用 `gateway_status({url})` 核對 client 權限與 Penpot 檔案權限。尚未開啟時，編輯器顯示未檢查屬正常現象。需要編輯時，先說明要做的修改，由管理者另行授權。Agent 不得自行升權或確認復原。
 
-## 編輯或匯出
+## 批次修改
+
+已授權的 Agent 可直接呼叫 `apply_changes`，不必先開啟文件。用 `read_document` 確認圖層 ID、舊值、頁面和版本，再把範例的網址與 UUID 換成實際值。未指定 `pageId` 時取網址的頁面，兩者都沒有才用第一頁。兩者相衝突會拒絕執行。
+
+```json
+{
+  "url": "https://design.penpot.app/#/workspace?team-id=11111111-1111-4111-8111-111111111111&file-id=22222222-2222-4222-8222-222222222222",
+  "dryRun": true,
+  "operations": [
+    { "type": "rename", "id": "33333333-3333-4333-8333-333333333333", "name": "Primary Button" },
+    { "type": "set_fill", "id": "44444444-4444-4444-8444-444444444444", "color": "#2563EB" }
+  ]
+}
+```
+
+1. 先用 `dryRun: true` 預檢。回傳檔案、頁面、`snapshotId`、`route`、`reason`、操作與目標數量。預檢不會執行這批修改，也不會保留版本。
+2. 確認後送出同一批操作，設 `dryRun: false` 並把預覽的 `snapshotId` 放進 `expectedSnapshotId`。若已有讀取快照，可直接帶入。先前工作已變更內容時會收到 `WRITE_CONFLICT`。
+3. 成功時 `saveState` 為 `confirmed`。以 `shapeIds`、`tempIdToRealId`、新 `snapshotId` 和 `revision` 接續操作。每次最多 1,000 項，同一目標的相同欄位採最後指定值。操作數包含覆蓋前的指定和原值相同的操作，不等於實際變動的圖層數。
+
+| 操作 | 參數與效果 |
+|---|---|
+| `rename` | `id`、`name`。保留其他屬性 |
+| `set_fill` | `id`、`color`。用一個不透明的 `#RRGGBB` **取代所有填色**，適用矩形、畫板、橢圓及路徑 |
+| `set_text` | `id`、`text`、選填 `fontSize`。整層替換為非空單行文字。需保留複雜富文字時使用外掛腳本 |
+| `set_flex_gap` | Flex 畫板的 `id`，至少指定 `rowGap` 或 `columnGap` 其中一項 |
+| `create_rectangle` | 位置與名稱、`width`、`height`、`color` |
+| `create_board` | 同矩形的必要欄位。選填 `direction` 為 `row` 或 `column`，啟用 Flex |
+| `create_text` | 位置與名稱、單行 `text`、整數 `fontSize` |
+| `create_instance` | 位置與名稱、`mainId`。使用同頁本地元件的主畫板 ID，可從 `mainInstance: true` 的圖層取得 |
+
+每個建立操作都需 `tempId`、`name`、`x`、`y`。暫時 ID 以 `$` 加英文字母開頭，後續可含英數、底線或連字號。限本批唯一並先建立再引用。畫板建立於頁面根層。其餘物件可用 `parentId` 指向已建立的畫板或既有、未鎖定且不屬於元件或 Grid 的頂層畫板。Flex 父層會決定最終位置。以下可用作同一請求的 `operations`。
+
+```json
+[
+  { "type": "create_board", "tempId": "$row", "name": "Actions", "x": 20, "y": 40, "width": 360, "height": 64, "color": "#FFFFFF", "direction": "row" },
+  { "type": "set_flex_gap", "id": "$row", "columnGap": 16 },
+  { "type": "create_rectangle", "tempId": "$icon", "parentId": "$row", "name": "Icon", "x": 0, "y": 0, "width": 24, "height": 24, "color": "#2563EB" },
+  { "type": "create_text", "tempId": "$caption", "parentId": "$row", "name": "Label", "x": 0, "y": 0, "text": "Continue", "fontSize": 18 }
+]
+```
+
+### 選擇整批的執行方式
+
+- `auto` 為預設。**只有本 Gateway 的 Agent 寫入時使用**。測過的文件格式 67 上，無受管編輯器開啟時，根層獨立矩形的建立、改名及純色填滿可直接寫入。任一操作需要官方外掛，就整批走 Browser。格式編號是 Penpot 文件欄位，實際驗收站點為 2.20.0。
+- `browser` 固定使用官方外掛，適合有真人或其他服務同時編輯時。管理者可用 `PENPOT_WRITE_MODE=browser` 強制所有批次走外掛。代理仍須核對他人修改，快照無法阻止外部競寫。
+- `browserless` 只接受直接寫入。若需要外掛，在提交前回傳 `BROWSER_REQUIRED`。此模式不提供編輯器的 Undo 保證。
+
+預檢遇到無效目標會拒絕整批，`INVALID_CHANGE` 的 `details.operationIndex` 從 0 開始。直接寫入使用一次後端請求，外掛使用一次腳本。**執行期間失敗仍可能部分生效**。派送後不會自動改走另一條路或重送。若結果不明，先讀取已儲存狀態，依復原指引處理。若有 `queueId`，可用 `queued_edit({url,queueId})` 查看或取消尚未派送的批次。
+
+## 外掛腳本與匯出
 
 1. 核對檔案、頁面、物件 ID 與舊值。呼叫 `open_document({url})` 取得 `documentHandle`。Gateway 自行處理瀏覽器和 session。若網址未指定頁面，請確認實際開啟的頁面。
 2. 用 `inspect_document` 查看頁面和能力，注意 `management`、`waitForSave` 及 `features`。使用不熟悉的 Plugin API 前查閱 `high_level_overview` 和 `penpot_api_info`。

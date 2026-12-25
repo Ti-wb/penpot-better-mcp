@@ -10,6 +10,9 @@ flowchart LR
   G --> Q[One FIFO per file]
   G -->|Discovery| D[BackendReader]
   Q -->|Saved state| D
+  Q -->|apply_changes| T[Batch validation]
+  T -->|Independent rectangles| D
+  T -->|Browser| W
   Q --> J[Local recovery journal]
   Q --> W[Bounded browser pool]
   W --> U[Private official MCP]
@@ -26,6 +29,10 @@ flowchart LR
 - 除了本機 loopback 測試站，一律使用 HTTPS。編輯器、後端與外掛中繼共用站點子路徑。拒絕分享與檢視連結、衝突 ID 及跨站連結。開檔時若未指定頁面，會綁定實際開啟的頁面。回收後仍保留 handle 的目標頁面。
 - 精靈用 `PENPOT_MCP_ROUTING=paired` 搭配固定的私有官方 `--multi-user` 服務。每次重建受管分頁時，HTTP 與 WebSocket 同時換用新的內部配對 token。中繼只轉送該站的 MCP socket，不解析握手。官方負責選擇唯一 session，或在無法判斷時拒絕派送。配對 token 僅供內部路由，勿公開上游連接埠。
 - 手動部署預設 `explicit`。中繼在支援的版本取得已確認的 `sessionId`。舊版 2.18 使用 token 配對。協作流量照常連回 Penpot。
+
+## 批次派送
+
+`apply_changes` 在同一檔案的佇列中排空前一筆修改，重新讀取權限與文件，再選取整批路徑。只有獨立的根層矩形、已驗證的文件格式 67、無活躍編輯器且政策允許時，才直接送出一次 `update-file`。後端確認必須符合本次 session、檔案和版本。外掛路徑取得瀏覽器名額後再驗一次快照。兩者都在派送前寫入復原紀錄，讀回目標欄位確認後才清除。詳見[批次修改](agent-guide.zh-TW.md#批次修改)。
 
 ## 排程與資源
 

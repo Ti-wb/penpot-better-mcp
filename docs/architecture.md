@@ -10,6 +10,9 @@ flowchart LR
   G --> Q[One FIFO per file]
   G -->|Discovery| D[BackendReader]
   Q -->|Saved state| D
+  Q -->|apply_changes| T[Batch validation]
+  T -->|Independent rectangles| D
+  T -->|Browser| W
   Q --> J[Local recovery journal]
   Q --> W[Bounded browser pool]
   W --> U[Private official MCP]
@@ -26,6 +29,10 @@ flowchart LR
 - Profiles use HTTPS except for loopback test sites. The editor, backend and Plugin relay share the site subpath. Routing rejects viewer links, conflicting IDs and other sites. An unqualified page becomes bound to the actual page on open. Handles remain page-specific through eviction.
 - Guided installs select `PENPOT_MCP_ROUTING=paired` with the pinned private official `--multi-user` server. Each new managed tab gets a fresh HTTP and WebSocket pairing token. The relay forwards only the site's MCP socket without parsing the handshake. The official server selects a sole session or refuses dispatch. These tokens are internal routing data. Keep sidecar ports private.
 - Manual deployments default to `explicit`. The relay obtains the acknowledged `sessionId` when supported. The legacy 2.18 service uses token pairing. Collaboration traffic continues to Penpot.
+
+## Batch routing
+
+`apply_changes` drains pending changes inside the file queue, refreshes permissions and file data, then picks one route. Direct submission requires independent root rectangles, tested file format 67, no active editor for the file and a policy that permits it. A single `update-file` must acknowledge the correct session, file and revision. The plugin route rechecks the snapshot after acquiring and preparing the browser. Both routes journal intent before dispatch and verify saved fields before clearing it. See [batch edits](agent-guide.md#batch-edits).
 
 ## Scheduling and resources
 

@@ -51,4 +51,4 @@ if (first.nextOffset !== null) {
 
 ## 驗證
 
-`npm run test:reads` 比對外掛與直接讀取相同欄位的結果，涵蓋第二頁的巢狀文字、版本衝突、冷暖查詢與並行讀取。[效能說明](performance.zh-TW.md)列出解碼後的資料量、延遲與限制。[隔離寫入研究](write-research.zh-TW.md)以第二個測試帳號驗證真實團隊撤權。一般 client 無法透過後端直接寫入。
+`npm run test:reads` 比對外掛與直接讀取相同欄位的結果，涵蓋第二頁的巢狀文字、版本衝突、冷暖查詢與並行讀取。[效能說明](performance.zh-TW.md)列出解碼後的資料量、延遲與限制。[隔離寫入研究](write-research.zh-TW.md)以第二個測試帳號驗證真實團隊撤權。已授權的編輯連線可用 [apply_changes](agent-guide.zh-TW.md#批次修改) 修改支援的物件。

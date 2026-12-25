@@ -51,4 +51,4 @@ For shapes, `pageId` defaults to the page in the link and then the first page. S
 
 ## Evidence
 
-`npm run test:reads` compares equal field scans against the Plugin, a second page with nested text, version conflicts, warm and cold queries and concurrent reads. The [performance guide](performance.md) includes decoded bytes, latency and limits. The [isolated write study](write-research.md) exercises actual team membership revocation with a second test account. Backend writing is unavailable to clients.
+`npm run test:reads` compares equal field scans against the Plugin, a second page with nested text, version conflicts, warm and cold queries and concurrent reads. The [performance guide](performance.md) includes decoded bytes, latency and limits. The [isolated write study](write-research.md) exercises actual team membership revocation with a second test account. Authorized editors can use [apply_changes](agent-guide.md#batch-edits) for supported objects.

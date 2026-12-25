@@ -10,7 +10,56 @@ Call `read_document({url})` for saved pages and counts. For `view:"shapes"` sele
 
 Read-only credentials also have `gateway_status({url})`. Check both client access and Penpot file permissions. An unchecked editor is normal before opening a file. If editing is necessary, explain the requested change and ask the server owner to authorize the client separately. Never grant yourself access or confirm recovery.
 
-## Edit or export
+## Batch edits
+
+Editors can call `apply_changes` directly by URL. Check shape IDs, values, page and version with `read_document`. Replace the example URL and UUIDs with real ones. The tool uses `pageId`, then the URL page, then the first page. Conflicting page IDs are rejected.
+
+```json
+{
+  "url": "https://design.penpot.app/#/workspace?team-id=11111111-1111-4111-8111-111111111111&file-id=22222222-2222-4222-8222-222222222222",
+  "dryRun": true,
+  "operations": [
+    { "type": "rename", "id": "33333333-3333-4333-8333-333333333333", "name": "Primary Button" },
+    { "type": "set_fill", "id": "44444444-4444-4444-8444-444444444444", "color": "#2563EB" }
+  ]
+}
+```
+
+1. Preview with `dryRun: true` to get file and page IDs, `snapshotId`, `route`, `reason` and operation and target counts. Preview does not execute the batch or reserve that revision.
+2. After review submit the same operations with `dryRun: false` and use the preview's `snapshotId` as `expectedSnapshotId`. An existing saved read snapshot also works. Earlier edits that changed the snapshot cause `WRITE_CONFLICT`.
+3. Success reports `saveState: "confirmed"`. Reuse `shapeIds`, `tempIdToRealId`, the new `snapshotId` and `revision`. A batch accepts 1–1,000 operations. Last value wins per field and target. Operation counts include overwritten assignments and unchanged values.
+
+| Operation | Parameters and effect |
+|---|---|
+| `rename` | `id`, `name`. Keep other properties |
+| `set_fill` | `id`, `color`. **Replace all fills** with one opaque `#RRGGBB` on a rectangle, board, ellipse or path |
+| `set_text` | `id`, `text`, optional `fontSize`. Replace the full layer with a nonempty single line. Use a plugin script for rich text preservation |
+| `set_flex_gap` | Flex board `id` and at least one of `rowGap`, `columnGap` |
+| `create_rectangle` | Position and name, `width`, `height`, `color` |
+| `create_board` | Same required fields as a rectangle. Set optional `direction` to `row` or `column` for Flex |
+| `create_text` | Position and name, single-line `text`, integer `fontSize` |
+| `create_instance` | Position and name, `mainId` of a local component's main board on this page. Look up the layer with `mainInstance: true` |
+
+Every creation needs `tempId`, `name`, `x` and `y`. Temporary IDs start with a dollar sign and a letter, followed by letters, digits, underscores or hyphens. They must be unique and defined before use in the same batch. Boards are created at the root. Other objects can specify `parentId` for a new board or an existing unlocked top-level board outside components and Grid layouts. Flex controls final placement. Use the following array as `operations` in the same request format.
+
+```json
+[
+  { "type": "create_board", "tempId": "$row", "name": "Actions", "x": 20, "y": 40, "width": 360, "height": 64, "color": "#FFFFFF", "direction": "row" },
+  { "type": "set_flex_gap", "id": "$row", "columnGap": 16 },
+  { "type": "create_rectangle", "tempId": "$icon", "parentId": "$row", "name": "Icon", "x": 0, "y": 0, "width": 24, "height": 24, "color": "#2563EB" },
+  { "type": "create_text", "tempId": "$caption", "parentId": "$row", "name": "Label", "x": 0, "y": 0, "text": "Continue", "fontSize": 18 }
+]
+```
+
+### Choose one route for the batch
+
+- `auto` is the default. **Use it only when all writers use this gateway.** Independent root rectangles can be created, renamed and recolored directly on tested file format 67 when no managed editor is active for the file. If any operation needs the plugin the entire batch uses Browser mode. Format is a document field. Runtime testing used Penpot 2.20.0.
+- `browser` forces the official plugin for live collaboration. Administrators can require it with `PENPOT_WRITE_MODE=browser`. Check other editors' changes. A snapshot cannot lock out external writers.
+- `browserless` requires direct submission. Ineligible batches return `BROWSER_REQUIRED` before dispatch. Editor Undo parity is not guaranteed.
+
+Invalid targets reject the whole batch in preflight. `INVALID_CHANGE` includes a zero-based `details.operationIndex`. Direct batches submit one backend request. Browser batches run one script. **Execution failures can leave partial edits.** The gateway never switches routes or replays after dispatch. Inspect saved state and follow recovery instructions for unknown outcomes. Supply a fresh `queueId` to inspect or cancel a waiting batch with `queued_edit({url,queueId})`.
+
+## Plugin scripts and exports
 
 1. Verify the file, page, target IDs and current values. Call `open_document({url})` for a `documentHandle`. The gateway handles the browser and session. Check the actual page, particularly if the URL had no page ID.
 2. Use `inspect_document` for pages and capabilities. Check `management`, `waitForSave` and `features`. Read `high_level_overview` and relevant `penpot_api_info` before using unfamiliar Plugin members.

@@ -14,6 +14,12 @@ Prepare a Linux machine with Docker Engine and its Compose plugin, Bash, flock a
 
 **New connections start read-only.** Trial reads create no shapes and need neither Chromium nor the official MCP service. The latter may report unavailable before editing is enabled. Run `./setup enable-edit` when needed. Paste an optional link to preview file and page access. Check the site, account and client before typing EDIT. The official plugin can modify or delete any files, projects and teams this account can manage. The preview does not restrict the scope of that permission. Ask the agent to confirm the page and current values before authorizing concrete changes.
 
+## Choosing an editing mode
+
+Check `./setup status` for the edit credential's batch mode. The default `auto` assumes every writer uses this gateway. Independent rectangle edits can bypass Chromium. Other edits use the plugin. Ask your agent to preview the batch with `dryRun` and use the reviewed version on submission.
+
+When people or other services are also writing, tell the agent “Use Browser mode for this file” to avoid overwriting others with direct writes. To require the plugin for the whole installation, finish active work, run `./setup stop`, set `PENPOT_WRITE_MODE=browser` in the installation's `.env`, then run `./setup start` and `./setup status`. Set it back to `auto` to restore automatic routing. Run `./setup upgrade` first for an older installation.
+
 ## Connect from another machine
 
 - A trusted VM administrator can use stdio with `ssh -T <host> /path/to/setup connect`.

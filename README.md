@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](README.zh-TW.md)
 
-Give your AI client a Penpot editor link to find files and read pages. For edits and exports, the gateway opens the right tab on a Linux server and releases it when idle. You can close your own browser.
+Give your AI client a Penpot editor link to read pages and edit designs. The gateway can update independent rectangles directly. For layout, typography, components and exports, it opens the right tab on a Linux server and releases it when idle. You can close your own browser.
 
 ## First run on Linux
 
@@ -36,6 +36,7 @@ See the [Linux guide](docs/linux.md) for SSH, other clients, upgrades, rollback,
 | `list_documents` | Browse teams, projects and files or search across a team with full paths |
 | `read_document` | Read saved summaries, shapes, statistics, design tokens, pages and object subtrees |
 | `gateway_status` | Check login, reads, official MCP, browser count, queue and optional file access. Read-only clients have these first three tools |
+| `apply_changes` | Preview or apply a batch by URL. Create boards, rectangles, text and component instances or update layers |
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |
 | `high_level_overview`, `penpot_api_info` | Look up official Plugin API usage |
 | `execute_code`, `queued_edit` | Run trusted Plugin JavaScript or inspect and cancel waiting work |
@@ -44,7 +45,9 @@ See the [Linux guide](docs/linux.md) for SSH, other clients, upgrades, rollback,
 
 [Official Penpot MCP](https://help.penpot.app/mcp/) handles session dispatch, the Plugin API, file management, native saving and rollback notices. This gateway handles URL routing, browser lifecycle, scheduling and recovery. Saved reads use Penpot's backend even if the official sidecar is offline.
 
-**Use the current Browser mode for real-time collaboration.** All shipped edits use managed Chromium and the official plugin. You can close your own browser. The [Browserless Write experiment](docs/write-research.md) assumes only agents scheduled by one gateway write to the test file. Concurrent writes from a person, a second gateway or a background editor can overwrite changes. There is no user-facing switch for this experiment.
+**For agent-only editing**, paste the link and ask “Preview changing these 100 rectangles to blue.” The [batch tool](docs/agent-guide.md#batch-edits) validates the whole request. Independent rectangles can go directly to Penpot. Typography, Auto Layout and components use the official plugin. You can close your own browser.
+
+**For real-time collaboration**, tell your agent “Use Browser mode on this shared file” or set `PENPOT_WRITE_MODE=browser` for the installation. The default `auto` mode assumes all writers use one gateway. Other people or services could have their changes overwritten.
 
 ## Sharing with agents
 

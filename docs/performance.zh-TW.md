@@ -4,7 +4,7 @@
 
 ## 寫入比較（隔離實驗）
 
-[Browserless Write 實測](write-research.zh-TW.md)比較相同的建立、改名及換色工作，包含儲存和讀回驗證。另列 8 個 Agent 同檔操作、Chromium 記憶體，以及 Auto Layout、文字與元件的正確性差異。正式工具仍由外掛寫入。
+[Browserless Write 實測](write-research.zh-TW.md)比較相同的建立、改名及換色工作，包含儲存和讀回驗證。另列 8 個 Agent 同檔操作、Chromium 記憶體，以及 Auto Layout、文字與元件的正確性差異。這些數據來自第一階段，未包含第二階段的 [MCP 工具](agent-guide.zh-TW.md#批次修改)與復原紀錄開銷。
 
 ## 已儲存內容與即時編輯器
 

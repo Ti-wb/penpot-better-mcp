@@ -4,7 +4,7 @@
 
 ## Write measurements in isolation
 
-The [Browserless Write study](write-research.md) compares matched creation, rename and fill operations through save and readback. It also covers eight agents editing one file, Chromium memory and differences in layout, text and components. Shipped edits still use the plugin.
+The [Browserless Write study](write-research.md) compares matched creation, rename and fill operations through save and readback. It also covers eight agents editing one file, Chromium memory and differences in layout, text and components. These Phase 1 numbers exclude the Phase 2 [MCP tool](agent-guide.md#batch-edits) and recovery journal overhead.
 
 ## Saved reads and live editor scans
 

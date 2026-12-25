@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](write-research.zh-TW.md) · [Testing](testing.md)
 
-**Start with creating, renaming and recoloring independent rectangles.** Updating 1,000 rectangles in a warm file was 18.31× faster in this study. Flex layout, typography and component propagation still need the plugin. All shipped MCP edits use Browser mode. You can close your own browser. Direct writes run only in disposable local teams. This work adds no MCP tool, user setting or Penpot server changes.
+**Start with creating, renaming and recoloring independent rectangles.** Updating 1,000 rectangles in a warm file was 18.31× faster in this study. Flex layout, typography and component propagation still need the plugin. This page records the Phase 1 isolated experiments. Phase 2 introduced [apply_changes](agent-guide.md#batch-edits). See the guide for current behavior and limits.
 
 ## Who can edit at the same time?
 
@@ -63,7 +63,7 @@ The [design comparison](../test/write/design.ts) uses three files for the plugin
 | Auto-width text | The content and size changed while position data retained the old text at 18px in a 52 × 22 box. Only after reopening did it reach 26px and 231 × 31 with a matching PNG. | Use the plugin to measure and position text |
 | Local component | The main child turned red. Its ordinary copy stayed blue even after reopening. The green override and both links survived. | Use the plugin for propagation and overrides |
 
-The hybrid sequence matched the reference on the checked fields and all four PNGs. Arbitrary layouts, fonts, nested components, history and undo remain unverified. A later phase could restrict operations and choose one route for each batch before dispatch. Never resubmit an edit whose outcome is unknown.
+The hybrid sequence matched the reference on the checked fields and all four PNGs. Arbitrary layouts, fonts, nested components, history and undo remain unverified. Phase 2 limits direct writes to the supported operations and chooses one route for each batch before dispatch. Never resubmit an edit whose outcome is unknown.
 
 ## Reproduction and earlier evidence
 
