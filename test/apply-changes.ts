@@ -100,7 +100,7 @@ try {
     const swatch=penpot.createRectangle();swatch.y=400;
     const component=penpot.library.local.createComponent([swatch]);
     const copy=component.instance();copy.x=240;copy.y=400;
-    return {board:row.id,text:label.id,main:component.mainInstance().children[0].id,copy:copy.children[0].id};
+    return {board:row.id,text:label.id,source:component.mainInstance().id,main:component.mainInstance().children[0].id,copy:copy.children[0].id};
   `);
   const simple = [{ type: 'rename', id: forced.shapeIds[0], name: 'Live' }];
   assert.equal(data(await call(1, 'apply_changes', { url: link, operations: simple, dryRun: true })).reason, 'active_editor');
@@ -121,6 +121,25 @@ try {
   assert.equal(objects[parts.copy].fills?.[0].fillColor, '#cd5041');
   assert.equal(Math.round(objects[parts.text].width), 231);
   assert.equal(objects[forced.shapeIds[0]].name, 'Live');
+  const nested = [
+    { type: 'create_board', tempId: '$row', name: 'New row', x: 0, y: 700, width: 700, height: 160,
+      direction: 'row', color: '#ffffff' },
+    { type: 'set_flex_gap', id: '$row', columnGap: 16 },
+    { ...create, tempId: '$icon', parentId: '$row' },
+    { type: 'create_text', tempId: '$label', parentId: '$row', name: 'Label', x: 0, y: 0,
+      text: 'Hello', fontSize: 20 },
+    { type: 'set_text', id: '$label', text: 'Continue', fontSize: 24 },
+    { type: 'create_instance', tempId: '$copy', parentId: '$row', name: 'Linked swatch',
+      mainId: parts.source, x: 0, y: 0 },
+  ];
+  const result = await batch(nested, { expectedSnapshotId: applied.snapshotId });
+  const { tempIdToRealId: ids } = data(result);
+  const row = (await design.read()).objects;
+  assert.equal(row[ids.$row].shapes?.length, 3);
+  assert.equal(row[ids.$copy].shapeRef, parts.source);
+  assert.equal(row[ids.$copy].name, 'Linked swatch');
+  assert.equal(Math.round(row[ids.$label].x - row[ids.$icon].x - row[ids.$icon].width), 16);
+  assert.equal(Math.round(row[ids.$copy].x - row[ids.$label].x - row[ids.$label].width), 16);
   assert.equal((await gateway.pendingReviews()).count, 0);
   console.log('PASS forced browser, live editor guard, mixed layout, typography and instance synchronization');
   await writeReport('apply-changes.json', { at: new Date().toISOString(), metrics, status: 'passed' });

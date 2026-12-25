@@ -181,3 +181,26 @@ test('known refusals do not block a later plan, and activation races do not disp
     assert.equal((await g.pendingReviews()).count, 0);
   } finally { await g.shutdown(); }
 });
+
+test('batch references require an earlier board and a local main component, with browser-only layout', () => {
+  const row = { ...create, type: 'create_board', tempId: '$row', direction: 'row' };
+  const title = { type: 'create_text', tempId: '$label', name: 'Title', text: 'Welcome', fontSize: 18,
+    x: 0, y: 0, parentId: '$row' };
+  const group = plan([row, title, { type: 'set_text', id: '$label', text: 'Updated' },
+    { type: 'set_flex_gap', id: '$row', columnGap: 16 }]);
+  assert.equal(group.route, 'browser');
+  assert.equal(group.patches[0].columnGap, 16);
+  assert.equal(group.patches[1].text, 'Updated');
+  assert.throws(() => directChanges(group));
+  for (const ops of [[title, row], [create, { ...title, parentId: '$chip' }],
+    [row, title, { type: 'set_fill', id: '$label', color: '#000000' }],
+    [{ ...row, direction: undefined }, { type: 'set_flex_gap', id: '$row', rowGap: 10 }]])
+    assert.throws(() => plan(ops), { code: 'INVALID_CHANGE' });
+  const instance = { type: 'create_instance', x: 10, y: 0, name: 'Copy', tempId: '$copy', mainId: board };
+  assert.throws(() => plan([instance]), { code: 'INVALID_CHANGE' });
+  const file = structuredClone(before);
+  Object.assign(file.objects[board], { mainInstance: true, componentId: randomUUID(), componentFile: file.fileId });
+  assert.equal(planBatch(parse([instance]), file, false, false).route, 'browser');
+  file.objects[board].componentFile = randomUUID();
+  assert.throws(() => planBatch(parse([instance]), file, false, false), { code: 'INVALID_CHANGE' });
+});
