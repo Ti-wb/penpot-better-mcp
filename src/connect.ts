@@ -141,6 +141,11 @@ async function main() {
         console.log('MCP • ' + data.connection + ' • ' + name + ' • ' + data.access);
         console.log('Login • ' + data.login + '   Saved reads • ' + data.read + '   Official MCP • ' + data.upstream);
         console.log('Browsers • ' + data.browsers + '   Active or queued • ' + data.pending);
+        if (data.writeMode && selected.role === 'edit')
+          console.log(data.writeMode === 'browser'
+            ? message('Batch edits • Browser mode for live collaboration', '批次編輯 • Browser 模式，可即時共編')
+            : message('Batch edits • auto for agents on this gateway. Use browser for live collaboration.',
+              '批次編輯 • auto 適用於本服務的 Agent。需要即時共編時請使用 Browser 模式。'));
         if (process.env.GATEWAY_CONTROL_SOCKET) {
           const { count } = await control({ action: 'pending' });
           if (count)

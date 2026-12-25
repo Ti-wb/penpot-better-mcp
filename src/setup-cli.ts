@@ -262,6 +262,12 @@ async function setup() {
           '啟用後，AI 工具可透過 Penpot MCP 修改或刪除此帳號能管理的所有檔案、專案及團隊，權限不限於預覽的檔案。'
         )
       );
+      console.log(
+        message(
+          'Batch edits can write directly to Penpot. Use Browser mode if anyone else edits the same file.',
+          '批次修改可以直接寫入 Penpot。同一份文件若還有人或其他服務在編輯，請使用 Browser 模式。'
+        )
+      );
       if ((await ask(message('Type EDIT to allow this client: ', '確定授權此工具時，請輸入 EDIT  '))) !== 'EDIT')
         stop(message('Editing was not enabled.', '尚未啟用編輯。'));
       await enableMcp(api, site);

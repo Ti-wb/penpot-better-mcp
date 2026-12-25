@@ -144,6 +144,11 @@ try {
     'list_documents',
     'read_document',
   ]);
+  const status = CallToolResultSchema.parse(await client.callTool({ name: 'gateway_status', arguments: {} }));
+  assert(status.content[0].type === 'text' && JSON.parse(status.content[0].text).writeMode === 'auto');
+  assert((await client.callTool({ name: 'apply_changes', arguments: {
+    url: firstLink.url, dryRun: true, operations: [{ type: 'rename', id: randomUUID(), name: 'Denied' }],
+  } })).isError);
   const result = CallToolResultSchema.parse(
     await client.callTool({ name: 'read_document', arguments: { url: fixture.files[0].url } })
   );

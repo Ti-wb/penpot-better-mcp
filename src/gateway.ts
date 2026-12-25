@@ -252,7 +252,7 @@ export class Gateway implements GatewayApi {
     return {login, read, upstream, writeMode: this.reader?.changes?.writeMode, editor: worker?.adapter.editorStatus ?? 'unchecked',
       fileRead: access, fileEdit: canEdit, recovery: file && access==='ok' ? await this.journal?.lookup(file.fileId) : undefined, browsers: this.pool.residentCount, pending: Math.max(0, this.pending - 1),
       ...(login === 'AUTH_REQUIRED' ? {next:'Run ./setup login on the server.'}
-        : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before editing.'} : {})};
+        : upstream !== 'ok' && read === 'ok' ? {next:'Saved reads are available. Check ./setup status before using browser tools.'} : {})};
   }
   private async exclusive<T>(task:()=>Promise<T>):Promise<T> {
     if (this.stopping || this.maintenance) throw new GatewayError('BUSY','Wait for the active maintenance operation to finish.');
