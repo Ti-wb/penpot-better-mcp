@@ -47,30 +47,30 @@ export const pluginAdd = (n: number) => `
   }
   return ${n};`;
 
-export function paintBoxes(n: number, round: number): Plan {
+export function paintBoxes(n: number, round: number, count = n): Plan {
   return before => {
     const ids = before.objects[root].shapes!;
     assert.equal(ids.length, n);
     return {
-      changes: ids.map((id, i) => modify(id, {
+      changes: ids.slice(0, count).map((id, i) => modify(id, {
         name: 'Round ' + round + ' Box ' + i, fills: fill(round % 2 ? red : blue),
       })),
-      verify: after => checkBoxes(after, n, round),
+      verify: after => checkBoxes(after, n, round, count),
     };
   };
 }
 
-export const pluginPaint = (n: number, round: number) => `
+export const pluginPaint = (n: number, round: number, count = n) => `
   const shapes=penpot.root.children;
   if(shapes.length!==${n}) throw Error('Unexpected fixture size');
-  for (let i=0; i<shapes.length; i++) {
+  for (let i=0; i<${count}; i++) {
     const s=shapes[i];
     s.name='Round ${round} Box '+i;
     s.fills=${JSON.stringify(fill(round % 2 ? red : blue))};
   }
-  return shapes.length;`;
+  return ${count};`;
 
-export function checkBoxes({ objects }: Snapshot, n: number, round: number) {
+export function checkBoxes({ objects }: Snapshot, n: number, round: number, count = n) {
   const ids = objects[root].shapes!;
   assert.equal(ids.length, n);
   assert.equal(Object.keys(objects).length, n + 1);
@@ -80,8 +80,9 @@ export function checkBoxes({ objects }: Snapshot, n: number, round: number) {
     assert.equal(box.parentId, root);
     assert.equal(box.frameId, root);
     assert.equal(box.type, 'rect');
-    assert.equal(box.name, (round ? 'Round ' + round + ' ' : '') + 'Box ' + i);
-    assert.deepEqual(box.fills, fill(round % 2 ? red : blue));
+    const paint = i < count ? round : 0;
+    assert.equal(box.name, (paint ? 'Round ' + paint + ' ' : '') + 'Box ' + i);
+    assert.deepEqual(box.fills, fill(paint % 2 ? red : blue));
     const x = (i % 40) * 40, y = Math.floor(i / 40) * 24;
     const near = (a: number, b: number) => assert(Math.abs(a - b) < .001, a + ' differs from ' + b);
     near(box.x, x); near(box.y, y); near(box.width, width); near(box.height, height);
