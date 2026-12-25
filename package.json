@@ -34,7 +34,8 @@
     "test:reads": "tsx test/browserless.ts",
     "test:write-agents": "tsx test/write/agents.ts",
     "bench:write": "tsx test/write/benchmark.ts",
-    "bench:write-agents": "tsx test/write/burst.ts"
+    "bench:write-agents": "tsx test/write/burst.ts",
+    "test:write-design": "tsx test/write/design.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
