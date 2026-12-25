@@ -184,7 +184,12 @@ try {
   const bad = JSON.parse(original);
   bad.services.gateway.environment.PENPOT_BASE_URL = 'http://127.0.0.1:1';
   writeFileSync(local('compose.yaml'), JSON.stringify(bad));
-  assert.throws(() => setup('upgrade'));
+  assert.throws(() => setup('upgrade'), (error: unknown) => {
+    const output = String((error as { stderr?: string }).stderr);
+    assert.match(output, /Upgrade failed. Restoring the previous gateway/);
+    assert.doesNotMatch(output, /Gateway kept running|cannot drain automatically/);
+    return true;
+  });
   assert.match(setup('status'), /Saved reads • ok/);
   assert.equal(readFileSync(local('.state/current-compose.yaml'), 'utf8'), original);
   const changed = JSON.parse(original);

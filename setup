@@ -154,13 +154,29 @@ for container in $containers; do
   [[ "$owner" == "$(pwd -P)" ]] || fail "A different installation owns this Compose project. Use a unique COMPOSE_PROJECT_NAME."
 done
 
+# A failed upgrade can crash between the running check and the drain RPC.
+# Only a confirmed exit of the candidate permits rollback without a live drain.
+candidate_exited() {
+  [[ "$layout" == .state/candidate-compose.yaml ]] || return 1
+  local state attempt
+  for attempt in 1 2 3 4 5; do
+    state=$(docker inspect --format '{{.State.Status}}' "$1") || return 1
+    case "$state" in
+      restarting|exited|dead) return 0 ;;
+      running) sleep 0.2 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
 stop_gateway() {
   local running
   running=$(compose ps -q --status running gateway) || return 1
   [[ -n "$running" ]] || return 0
   if compose exec -T gateway test -f dist/operator.js; then
-    compose exec -T gateway node dist/operator.js drain || fail "Gateway kept running. Resolve the save problem before stopping."
-  else
+    compose exec -T gateway node dist/operator.js drain || candidate_exited "$running" ||
+      fail "Gateway kept running. Resolve the save problem before stopping."
+  elif ! candidate_exited "$running"; then
     [[ -t 0 ]] || fail "This older gateway cannot drain automatically. Stop it after work completes."
     printf 'Older gateway detected. After checking all edits are saved, type STOP: '
     read -r confirmed
