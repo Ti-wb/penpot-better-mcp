@@ -10,6 +10,8 @@ Give your AI client a Penpot editor link to inspect pages, edit designs in batch
 
 With the editor already open, direct reads saved **5.9 seconds per scan** of 3,000 rectangles' names, positions and sizes. Direct writes cut the time to recolor and save 1,000 rectangles from **2.24 seconds to 236 ms**.
 
+![Speedup over the official browser plugin for four tasks, from 56.5× for cold creation to 2.5× for eight clients editing one file. Full timings follow.](docs/assets/speedup.svg)
+
 | Task | Official plugin in Chromium | Direct via Better MCP | Speedup |
 |---|---:|---:|---:|
 | First scan of 3,000 rectangles | 9.54 s | 302 ms | **31.6×** |

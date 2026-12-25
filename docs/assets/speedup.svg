@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="274" viewBox="0 0 760 274"
+     role="img" aria-labelledby="title desc" xml:lang="en" font-family="system-ui, sans-serif">
+  <title id="title">Speedup over the official browser plugin</title>
+  <desc id="desc">Create 1,000 rectangles from a cold start 56.5× · Rescan 3,000 rectangles 46.8× · Recolor 1,000 rectangles 9.5× · Eight clients each rename a layer in one file 2.5×</desc>
+  <style>
+    .panel { fill: #f8fafc; stroke: #dce4e9 }
+    .label { fill: #172b36 }
+    .muted { fill: #526978 }
+    .grid { stroke: #d5e1e7 }
+    .bars { fill: #0a9382 }
+    .value { fill: #006b60 }
+    @media (prefers-color-scheme: dark) {
+      .panel { fill: #141c24; stroke: #334452 }
+      .label { fill: #edf3f7 }
+      .muted { fill: #afc0ce }
+      .grid { stroke: #384956 }
+      .bars { fill: #38d4b6 }
+      .value { fill: #66e5cd }
+    }
+  </style>
+  <rect class="panel" x=".5" y=".5" width="759" height="273" rx="12"/>
+  <text class="label" x="24" y="37" font-size="22" font-weight="700">Speedup over the official browser plugin</text>
+  <text class="muted" x="736" y="36" text-anchor="end" font-size="17">Penpot 2.20.0</text>
+  <path class="grid" fill="none" d="M300 59v166 M420 59v166 M540 59v166 M660 59v166"/>
+  <g class="muted" font-size="16" text-anchor="middle">
+    <text x="300" y="251">0</text>
+    <text x="420" y="251">20×</text>
+    <text x="540" y="251">40×</text>
+    <text x="660" y="251">60×</text>
+  </g>
+  <g class="label" font-size="19" font-weight="500">
+    <text x="24" y="82">Create 1,000 (cold start)</text>
+    <text x="24" y="126">Rescan 3,000 rectangles</text>
+    <text x="24" y="170">Recolor 1,000 rectangles</text>
+    <text x="24" y="214">8 clients, 8 renames</text>
+  </g>
+  <g class="bars" transform="translate(300 0) scale(6 1)">
+    <rect y="65" width="56.5" height="22" rx=".55" ry="3"/>
+    <rect y="109" width="46.8" height="22" rx=".55" ry="3"/>
+    <rect y="153" width="9.5" height="22" rx=".55" ry="3"/>
+    <rect y="197" width="2.5" height="22" rx=".55" ry="3"/>
+  </g>
+  <g class="value" font-size="21" font-weight="700" text-anchor="end">
+    <text x="736" y="83">56.5×</text>
+    <text x="736" y="127">46.8×</text>
+    <text x="736" y="171">9.5×</text>
+    <text x="736" y="215">2.5×</text>
+  </g>
+</svg>
