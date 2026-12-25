@@ -269,7 +269,11 @@ export function unconfirmed() {
 export function verifyBatch(before: Snapshot, after: Snapshot, plan: Plan, ids: IdMap): string[] {
   if (before.fileId !== after.fileId || before.pageId !== after.pageId || after.vern !== before.vern ||
       after.revn < before.revn || (plan.route === 'browserless' && after.revn !== before.revn + 1)) throw unconfirmed();
+  const created = plan.patches.filter(p => p.create);
+  if (Object.keys(ids).length !== created.length || created.some(p => !Object.hasOwn(ids, p.id)))
+    throw unconfirmed();
   const result = new Set<string>();
+  const members = new Map<string, Set<string>>();
   const flexChildren = new Map<string, string[]>();
   for (const p of plan.patches) {
     const id = p.create ? ids[p.id] : p.id;
@@ -281,8 +285,9 @@ export function verifyBatch(before: Snapshot, after: Snapshot, plan: Plan, ids: 
       const parentId = c.parentId ? ids[c.parentId] ?? c.parentId : rootId;
       const parent = after.objects[parentId];
       if (!uuid.safeParse(id).success || before.objects[id] || s.type !== (c.kind === 'instance' ? 'frame' : c.kind) ||
-          s.frameId !== parentId || s.parentId !== parentId || !Array.isArray(parent?.shapes) ||
-          !parent.shapes.includes(id)) throw unconfirmed();
+          s.frameId !== parentId || s.parentId !== parentId || !Array.isArray(parent?.shapes)) throw unconfirmed();
+      if (!members.has(parentId)) members.set(parentId, new Set(parent.shapes));
+      if (!members.get(parentId)!.has(id)) throw unconfirmed();
       if (c.kind === 'frame' && c.direction) flexChildren.set(id, []);
       flexChildren.get(parentId)?.push(id);
       if (c.kind === 'instance' && (s.shapeRef !== c.mainId || s.componentId !== c.componentId)) throw unconfirmed();

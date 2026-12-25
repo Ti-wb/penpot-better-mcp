@@ -81,9 +81,21 @@ try {
     ({ ...create, tempId: '$item' + i, x: (i % 40) * 100, y: 800 + Math.floor(i / 40) * 60 }))));
   metrics.thousandBoxesMs = Math.round(performance.now() - bulkStart);
   assert.equal(bulk.shapeIds.length, 1000);
+  const [first, second] = bulk.shapeIds;
+  const edited = data(await apply(1, [
+    { type: 'rename', id: first, name: 'Primary Button' },
+    { type: 'set_fill', id: second, color: '#2563EB' },
+  ], { expectedSnapshotId: bulk.snapshotId }));
+  assert.equal(edited.route, 'browserless');
+  assert.equal(edited.revision, bulk.revision + 1);
+  const updated = (await file.read()).objects;
+  assert.equal(updated[first].name, 'Primary Button');
+  assert.equal(updated[first].fills?.[0].fillColor, '#334455');
+  assert.equal(updated[second].name, 'Box');
+  assert.equal(updated[second].fills?.[0].fillColor, '#2563eb');
   assert.equal(starts(), 0);
   assert(events.filter(e => e.operation === 'apply_changes').every(e => e.upstreamCalls === 0));
-  console.log('PASS eight clients, stale plan refusal and 1,000 creations without Chromium', metrics);
+  console.log('PASS eight clients, stale plan refusal, 1,000 creations and a two-target edit without Chromium', metrics);
 
   const design = await team.createFile();
   const link = design.target.url;
@@ -113,13 +125,17 @@ try {
   ];
   const check = data(await batch(mixed, { dryRun: true }));
   assert.equal(check.reason, 'design_dependencies');
+  const initialWidth = (await design.read()).objects[parts.text].width;
   const applied = data(await batch(mixed, { expectedSnapshotId: check.snapshotId }));
   assert.equal(applied.route, 'browser');
   const { objects } = await design.read();
   const children = objects[parts.board].shapes!.map(key => objects[key]).sort((a,b) => a.x - b.x);
   assert.equal(Math.round(children[1].x - children[0].x - children[0].width), 26);
   assert.equal(objects[parts.copy].fills?.[0].fillColor, '#cd5041');
-  assert.equal(Math.round(objects[parts.text].width), 231);
+  assert(objects[parts.text].width > initialWidth);
+  const positions = objects[parts.text].positionData as { text: string; fontSize: string }[];
+  assert.equal(positions.map(p => p.text).join(''), 'Updated Typography');
+  assert(positions.every(p => p.fontSize === '26px'));
   assert.equal(objects[forced.shapeIds[0]].name, 'Live');
   const nested = [
     { type: 'create_board', tempId: '$row', name: 'New row', x: 0, y: 700, width: 700, height: 160,
@@ -131,6 +147,12 @@ try {
     { type: 'set_text', id: '$label', text: 'Continue', fontSize: 24 },
     { type: 'create_instance', tempId: '$copy', parentId: '$row', name: 'Linked swatch',
       mainId: parts.source, x: 0, y: 0 },
+    { type: 'create_board', tempId: '$col', name: 'New column', x: 730, y: 700, width: 220, height: 320,
+      direction: 'column', color: '#ffffff' },
+    { type: 'set_flex_gap', id: '$col', rowGap: 12 },
+    { ...create, tempId: '$top', parentId: '$col' },
+    { ...create, tempId: '$bottom', parentId: '$col' },
+    { type: 'create_text', tempId: '$title', name: 'Title', x: 100, y: 620, text: 'Actions', fontSize: 28 },
   ];
   const result = await batch(nested, { expectedSnapshotId: applied.snapshotId });
   const { tempIdToRealId: ids } = data(result);
@@ -140,6 +162,8 @@ try {
   assert.equal(row[ids.$copy].name, 'Linked swatch');
   assert.equal(Math.round(row[ids.$label].x - row[ids.$icon].x - row[ids.$icon].width), 16);
   assert.equal(Math.round(row[ids.$copy].x - row[ids.$label].x - row[ids.$label].width), 16);
+  assert.equal(Math.round(row[ids.$bottom].y - row[ids.$top].y - row[ids.$top].height), 12);
+  assert.equal(row[ids.$title].y, 620);
   assert.equal((await gateway.pendingReviews()).count, 0);
   console.log('PASS forced browser, live editor guard, mixed layout, typography and instance synchronization');
   await writeReport('apply-changes.json', { at: new Date().toISOString(), metrics, status: 'passed' });

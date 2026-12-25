@@ -46,6 +46,9 @@ test('compile temporary references and repeated edits to one change per shape an
   after.objects[added.id] = added.obj;
   (after.objects[rootId].shapes as string[]).push(added.id);
   assert.deepEqual(verifyBatch(before, after, batch, ids), [added.id, id]);
+  const mismatches: Record<string, string>[] = [{}, { ...ids, $unexpected: randomUUID() }, { $wrong: added.id }];
+  for (const mapping of mismatches)
+    assert.throws(() => verifyBatch(before, after, batch, mapping), { code: 'SAVE_UNCONFIRMED' });
   after.objects[id].name = 'wrong';
   assert.throws(() => verifyBatch(before, after, batch, ids), { code: 'SAVE_UNCONFIRMED', outcomeUnknown: true });
 });
