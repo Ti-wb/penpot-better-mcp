@@ -36,6 +36,7 @@ npm run test:reads
 | `npm run test:reads` | Team and project discovery, conditional reads, matching 3,000-shape scans, second page, selective results and write visibility |
 | `npm run test:research` | [Disposable team study](write-research.md) of team search, permission revocation, text updates, stale revisions, collaboration and snapshot restore. Restricted to the local fixture |
 | `npm run test:changes` | Isolated HTTP MCP test with disk recovery, eight editors and a reader, stale plans, 1,000 rectangles, a two-target edit, forced plugin routing, both Flex axes, text and local instances. `apply-changes.json` records a single run |
+| `npm run bench:changes` | [HTTP MCP write timings](performance.md) for `apply_changes` and official Plugin scripts, including eight clients sharing a credential. Uses a disposable local team and writes `test-results/mcp-writes.json` |
 | `npm run test:write-agents` | Browserless FIFO, stale plans, cross-file overlap and lost acknowledgement |
 | `npm run bench:write`, `npm run bench:write-agents` | [Matched write measurements](write-research.md) for single and bulk rectangle edits and bursts from eight simulated agents. Run sequentially and allow several minutes |
 | `npm run test:write-design` | Compare rectangles, flex spacing, text positions, component propagation and overrides on reopen. Save PNGs and a difference report |
