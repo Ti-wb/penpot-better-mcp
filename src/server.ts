@@ -128,8 +128,15 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     inputSchema: previewSchema,
     annotations: { readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:true },
   }, safe(async (args, signal) => {
-    const result = await gateway.preview!(args, signal);
-    if (stillAuthorized && !await stillAuthorized()) throw new GatewayError('EDIT_DENIED', 'The edit connection has changed.');
+    // Verify inside the worker before caching or counting any images. Keep
+    // this boundary closed if an alternate gateway omits the check.
+    if (!stillAuthorized) return gateway.preview!(args, signal);
+    let verified = false;
+    const result = await gateway.preview!(args, signal, async () => {
+      verified = await stillAuthorized();
+      return verified;
+    });
+    if (!verified) throw new GatewayError('EDIT_DENIED', 'The edit connection has changed.');
     return result;
   }));
   server.registerTool('export_shape', { description: 'For a single saved PNG fill, pass url, shapeId and mode=fill without opening an editor. Optional pageId and snapshotId guard the saved target. For live exports pass documentHandle instead of url, pageId or snapshotId. The official plugin renders shape, selection or page (PNG or SVG text) or retrieves the original fill (PNG only).', inputSchema: exportShape, annotations: { readOnlyHint: true } }, safe((args, signal) => {

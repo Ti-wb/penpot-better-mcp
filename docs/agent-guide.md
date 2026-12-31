@@ -87,11 +87,11 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 3. To switch pages call `open_page({documentHandle,pageId})` and use its **new** handle. For a new page, return its ID from `penpot.createPage()` first. Switch files with `open_document`. Avoid navigating inside a design script.
 4. For changes planned from saved data pass `expectedSnapshotId` from the read. Check the old value again inside the same script. Await asynchronous modifications and return only relevant IDs and values. Start with batches of about 100 shapes and adjust to the workload.
 5. Default `save:"wait"` requests confirmation. The 2.20 Plugin waits for native saving even in `deferred` mode. Check `_meta.saveState`. If it is `not_confirmed`, use `flush_document` before handoff. Even a failed script can partially change the file.
-6. Read back changed values before reporting a change count and include the workspace link. Use `export_shape` for rendered images. Close unused handles with `close_document` and check `browserReleased`, `remainingFileHandles` and `remainingHandles`.
+6. Read back changed values before reporting a change count and include the workspace link. Use `preview_boards` for board PNGs and `export_shape` for other images. Close unused handles with `close_document` and check `browserReleased`, `remainingFileHandles` and `remainingHandles`.
 
 ## Batch board previews
 
-For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 1–40 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one Plugin task. Concurrent changes can invalidate the entire response.
+For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 1–40 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one Plugin task. HTTP callers also need edit access at the final check before the gateway caches or delivers images. Concurrent changes can invalidate the entire response.
 
 The first text block lists `boards` in input order. Each has an `image` index into MCP content plus pixel dimensions, or an individual `error`. If every board fails the tool returns an error.
 

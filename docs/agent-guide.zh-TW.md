@@ -87,11 +87,11 @@
 3. 切頁時呼叫 `open_page({documentHandle,pageId})` 並使用**新 handle**。建立頁面時，先從腳本傳回 `penpot.createPage()` 產生的頁面 ID。換檔請用 `open_document`，避免在腳本內導航。
 4. 依據已儲存資料修改時，把快照傳入 `expectedSnapshotId`。在同一個腳本內再次檢查舊值，等待所有非同步修改完成，只回傳必要 ID 與數值。大量修改可先從每批約 100 個圖形開始。
 5. 預設 `save:"wait"` 會確認儲存。2.20 外掛在 `deferred` 模式也會等待原生儲存。檢查 `_meta.saveState`，若為 `not_confirmed`，交付前呼叫 `flush_document`。腳本失敗仍可能留下部分修改。
-6. 讀回變更才回報數量，附上編輯器連結。需要渲染圖片時使用 `export_shape`。用 `close_document` 釋放不用的 handle，確認 `browserReleased`、`remainingFileHandles` 與 `remainingHandles`。
+6. 讀回變更才回報數量，附上編輯器連結。畫板 PNG 預覽用 `preview_boards`，其他圖片用 `export_shape`。用 `close_document` 釋放不用的 handle，確認 `browserReleased`、`remainingFileHandles` 與 `remainingHandles`。
 
 ## 批次預覽畫板
 
-批次預覽請用編輯權限呼叫 `preview_boards({documentHandle, boardIds, expectedSnapshotId})`，傳入同頁 1 至 40 個不同的畫板 UUID。快照可省略。Gateway 會先確認前面的編輯已儲存，再於外掛工作前後核對已儲存版本與權限。期間若有其他修改，整批可能失效。
+批次預覽請用編輯權限呼叫 `preview_boards({documentHandle, boardIds, expectedSnapshotId})`，傳入同頁 1 至 40 個不同的畫板 UUID。快照可省略。Gateway 會先確認前面的編輯已儲存，再於外掛工作前後核對已儲存版本與權限。HTTP 連線在寫入快取或交付圖片前，還須通過最後一次編輯權限檢查。期間若有其他修改，整批可能失效。
 
 第一個文字區塊的 `boards` 依輸入排序，各項含指向 MCP content 的 `image` 索引及圖片尺寸，或個別的 `error`。全數失敗時工具會回報錯誤。
 

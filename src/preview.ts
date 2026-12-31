@@ -29,6 +29,12 @@ type Capture = {
 };
 // One opt-in batch for the entire gateway. Only verified PNG bytes survive.
 export interface PreviewCache { batch?: Capture; }
+interface PreviewContext {
+  caller?: AbortSignal;
+  cache: PreviewCache;
+  stats?: PreviewStats;
+  stillAuthorized?: () => Promise<boolean>;
+}
 
 function area(width: unknown, height: unknown) {
   if (typeof width !== 'number' || typeof height !== 'number' || !(width > 0 && height > 0) ||
@@ -118,7 +124,7 @@ const exported = z.array(z.union([
 ])).max(maxPreviewBoards);
 
 function images(result: CallToolResult, requested: Item[], capture?: Capture, sizes?: number[]) {
-  const failed = () => new GatewayError('PREVIEW_FAILED', 'The plugin did not return the requested boards. Check the active page and try a smaller batch.');
+  const failed = () => new GatewayError('PREVIEW_FAILED', 'The plugin did not return the requested boards. Check the active page and exporter. Split large batches.');
   const part = result.content.find(item => item.type === 'text');
   if (result.isError || part?.type !== 'text' || part.text.length > 12 * 1024 * 1024) throw failed();
   let payload: unknown;
@@ -148,12 +154,12 @@ function images(result: CallToolResult, requested: Item[], capture?: Capture, si
 }
 
 export async function previewBoards(target: DocumentTarget, input: PreviewInput, store: ChangeStore,
-  render: NonNullable<DesignAdapter['preview']>, caller?: AbortSignal, cache: PreviewCache = {}, stats?: PreviewStats): Promise<CallToolResult> {
+  render: NonNullable<DesignAdapter['preview']>, {caller,cache,stats,stillAuthorized}: PreviewContext): Promise<CallToolResult> {
   const deadline = AbortSignal.timeout(45_000);
   const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
   const check = () => {
     if (caller?.aborted) throw new GatewayError('CANCELLED', 'The preview was cancelled.');
-    if (deadline.aborted) throw new GatewayError('PREVIEW_TIMEOUT', 'Preview timed out. Try fewer boards.');
+    if (deadline.aborted) throw new GatewayError('PREVIEW_TIMEOUT', 'Preview timed out. Check the exporter, reduce the scale or split large batches.');
   };
   const snapshot = async (expected?: string) => {
     check();
@@ -184,16 +190,21 @@ export async function previewBoards(target: DocumentTarget, input: PreviewInput,
     const work = hit ? [] : requested;
     const sizes: number[] | undefined = stats && [];
     const blocks = requested.length ? images(await render(target, work.map(item => item.id), signal, {scale, startedAt}), work, fresh, sizes) : [];
+    // Recheck both the Penpot session and the gateway credential before
+    // retaining output or allocating base64 strings for a replay.
+    if (requested.length && (await snapshot(snapshotId)).session !== session)
+      throw new GatewayError('AUTH_REQUIRED', 'Penpot login changed during preview. Try again.');
+    if (stillAuthorized && !await stillAuthorized())
+      throw new GatewayError('EDIT_DENIED', 'The edit connection has changed.');
+    check();
     if (hit) for (const board of requested) {
-      const {width, height, bytes} = old.pngs.get(board.id)!;
+      const png = old.pngs.get(board.id);
+      if (!png) throw new GatewayError('SNAPSHOT_CHANGED', 'The editor changed during preview. Request a fresh preview.');
+      const {width, height, bytes} = png;
       sizes?.push(bytes.length);
       blocks.push({type:'image', mimeType:'image/png', data:bytes.toString('base64')});
       Object.assign(board, {width, height, image:blocks.length});
     }
-    // A fresh snapshot also rechecks Penpot edit access. Never release stale
-    // images after revocation, a concurrent save, a page switch or cancellation.
-    if (requested.length && (await snapshot(snapshotId)).session !== session)
-      throw new GatewayError('AUTH_REQUIRED', 'Penpot login changed during preview. Try again.');
     check();
     if (fresh && blocks.length === boards.length) cache.batch = fresh;
     if (stats && sizes?.length) {

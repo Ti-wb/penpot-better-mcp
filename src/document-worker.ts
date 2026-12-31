@@ -44,12 +44,20 @@ export class DocumentWorker {
     private readonly onIdleClose?: () => void,
     private readonly publish?: (handle: string) => void,
     private readonly previews: PreviewCache = {}) {
-    this.adapter.onSaveRequest?.(id => {
-      this.reader?.invalidate?.(id);
-      if (this.previews.batch?.fileId === id) this.previews.batch = undefined;
+    this.adapter.onInvalidate?.((id, reason) => {
+      if (reason === 'save') this.reader?.invalidate?.(id);
+      this.clearPreview(reason === 'save' ? id : undefined);
     });
   }
   get documentCount() { return this.documents.size; }
+
+  private clearPreview(changedFile?: string) {
+    const batch = this.previews.batch;
+    if (!batch || (changedFile ? batch.fileId !== changedFile : !this.documents.has(batch.handle))) return;
+    // An in-flight replay can still hold a reference while probing the tab.
+    batch.pngs.clear();
+    this.previews.batch = undefined;
+  }
 
   private async suspend(error: unknown) {
     if (this.recovery && error instanceof GatewayError && error.outcomeUnknown) {
@@ -85,7 +93,7 @@ export class DocumentWorker {
     // Eviction and idle reclamation can win the race with the next editor
     // operation. Remember the reason even if cleanup has to be retried.
     if (this.adapter.stalled) this.recycle = 'pending';
-    if (this.previews.batch && this.documents.has(this.previews.batch.handle)) this.previews.batch = undefined;
+    this.clearPreview();
     await this.protect(async()=>{ await this.adapter.close(); await this.saved(); });
     if (this.recycle === 'pending') {
       this.recycle = 'reset';
@@ -351,7 +359,7 @@ export class DocumentWorker {
       await this.recovery?.journal.begin(target.fileId,this);
       // For unobserved edits the next request still requires Penpot to
       // reauthorize and accept the ETag. There is no offline cache hit.
-      if (!this.adapter.onSaveRequest) this.reader?.invalidate?.(target.fileId);
+      if (!this.adapter.onInvalidate) this.reader?.invalidate?.(target.fileId);
       // Keep an intent through deferred edits, until this editor confirms saving.
       this.queue.defer(this);
       try {
@@ -373,14 +381,15 @@ export class DocumentWorker {
     if (!result.isError) await this.saved();
     return this.editorResult(result);
   }); }
-  preview(input: PreviewInput, signal?: AbortSignal) {
+  preview(input: PreviewInput, signal?: AbortSignal, stillAuthorized?: () => Promise<boolean>) {
     return this.serial('preview_boards', async () => {
       const stats = this.diagnostics.preview(input.boardIds.length,input.scale);
       const target = this.target(input.documentHandle);
       if (!target.pageId || !this.reader?.changes || !this.adapter.preview)
         throw new GatewayError('PREVIEW_UNAVAILABLE', 'Open a page with an edit connection and saved reads enabled.');
       await this.savePending();
-      return this.editorResult(await previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal, this.previews, stats));
+      return this.editorResult(await previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter),
+        {caller:signal, cache:this.previews, stats, stillAuthorized}));
     }, {state:'waiting',signal});
   }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', async () => this.editorResult(await this.adapter.exportShape(this.target(handle), args))); }

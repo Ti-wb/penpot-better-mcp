@@ -11,7 +11,7 @@ import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwri
 import { WebSocket } from 'ws';
 import type { Config } from './config.js';
 import { parseDocument, targetPage, type DocumentTarget } from './document.js';
-import type { DesignAdapter, ExportOptions, OnConfirm, OnTimeout, PreviewOptions, SaveMode } from './adapter.js';
+import type { DesignAdapter, ExportOptions, OnConfirm, OnInvalidate, OnTimeout, PreviewOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
 import { lostTask, normalizeUpstreamResult, persistenceError } from './upstream-result.js';
@@ -102,8 +102,8 @@ async function within<T>(ms: number, task: Promise<T>): Promise<T> {
 
 export class HeadlessAdapter implements DesignAdapter {
   private browser?: Browser;
-  private invalidate?: (fileId:string)=>void;
-  onSaveRequest(invalidate:(fileId:string)=>void) { this.invalidate=invalidate; }
+  private invalidate?: OnInvalidate;
+  onInvalidate(invalidate: OnInvalidate) { this.invalidate=invalidate; }
   private context?: BrowserContext;
   private editor?: Editor;
   private client?: Client;
@@ -241,7 +241,7 @@ export class HeadlessAdapter implements DesignAdapter {
         // The fixed read cannot edit. Retire a still-running plugin task, but
         // never create a write recovery record for a lost preview alone.
         await this.close(true);
-        throw new GatewayError('PREVIEW_TIMEOUT', 'The preview was interrupted. Reopen the page and try fewer boards.');
+        throw new GatewayError('PREVIEW_TIMEOUT', 'The preview was interrupted. Reopen the page. Split large batches or try a smaller scale.');
       }
       // Only a dispatched mutation can enter rescue. Never replay the script,
       // invoke another plugin task on the busy tab, or infer success from a save.
@@ -385,6 +385,7 @@ export class HeadlessAdapter implements DesignAdapter {
     if (this.editor) {
       await this.waitForSave();
       const previous = this.editor;
+      this.invalidate?.(previous.target.fileId,'retire');
       this.editor = undefined; await previous.page.close();
       this.pruneFile(previous.target.fileId, previous.file);
       // Closing a page starts an asynchronous WS close handshake. Retire its
@@ -435,7 +436,7 @@ export class HeadlessAdapter implements DesignAdapter {
     };
     editor.page.on('request', request => {
       if (!editor.lost && isSave(request)) {
-        this.invalidate?.(editor.target.fileId);
+        this.invalidate?.(editor.target.fileId,'save');
         editor.saves.add(request); editor.saveActivity++;
         editor.needsSaveCheck = true; editor.pending = true;
       }
@@ -879,6 +880,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const editor = this.editor;
     const reason = editor?.lost ? 'lost' : editor?.stalled ? 'slow_start' : undefined;
     if (editor && force) this.markLost(editor);
+    if (editor) this.invalidate?.(editor.target.fileId,'retire');
     this.editor = undefined;
     if (editor) this.pruneFile(editor.target.fileId, editor.file);
     const context = this.context; this.context = undefined;

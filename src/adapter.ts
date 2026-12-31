@@ -7,6 +7,7 @@ import type { DocumentTarget } from './document.js';
 export type OnTimeout = (error: GatewayError) => Promise<void>;
 /** Observe an accepted result and optionally time its save check. */
 export type OnConfirm = (result: CallToolResult) => (() => void) | undefined;
+export type OnInvalidate = (fileId: string, reason: 'save' | 'retire') => void;
 export interface PreviewOptions { scale: 1 | 0.5 | 0.25; startedAt: number; }
 export type SaveMode = 'wait' | 'deferred';
 export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; }
@@ -21,7 +22,7 @@ export interface DesignAdapter {
   readonly stalled?: boolean;
   readonly editorOpenedAt?: number;
   /** Cache eviction hint only. Every read still checks with the server. */
-  onSaveRequest?(invalidate:(fileId:string)=>void):void;
+  onInvalidate?(invalidate: OnInvalidate): void;
   readonly editorStatus?: 'ready' | 'offline' | 'starting' | 'idle';
   checkUpstream?(): Promise<void>;
   open(target: DocumentTarget): Promise<CallToolResult>;

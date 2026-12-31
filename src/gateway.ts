@@ -64,10 +64,10 @@ export class Gateway implements GatewayApi {
     }, Math.min(ttl, 60_000)).unref();
     this.pool = new WorkerPool(maxWorkers, diagnostics);
     if (reader?.changes) {
-      this.preview = async (input, signal) => {
+      this.preview = async (input, signal, stillAuthorized) => {
         const parsed = previewSchema.safeParse(input);
         if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', `Use one handle, 1–${maxPreviewBoards} distinct board UUIDs and scale 1, 0.5 or 0.25.`);
-        return this.use('preview_boards', parsed.data.documentHandle, e => e.worker.preview(parsed.data, signal));
+        return this.use('preview_boards', parsed.data.documentHandle, e => e.worker.preview(parsed.data, signal, stillAuthorized));
       };
       this.apply = async (input, signal) => {
         const result = batchSchema.safeParse(input);

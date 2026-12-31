@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { getEventListeners, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import type { DesignAdapter } from '../src/adapter.js';
+import type { DesignAdapter, OnInvalidate } from '../src/adapter.js';
 import { Gateway } from '../src/gateway.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { createHttpApp } from '../src/http.js';
@@ -23,9 +23,11 @@ const ok = async () => ({content:[]});
 const reply = (result:unknown) => ({content:[{type:'text' as const,text:JSON.stringify({result})}]});
 async function fixture(t:test.TestContext, diagnostics?: Diagnostics) {
   const log:string[] = [];
+  let invalidate!: OnInvalidate;
   const snapshot:Snapshot = {fileId,pageId,session:Symbol(),snapshotId:'a'.repeat(64),revn:1,vern:0,version:67,
     objects:Object.fromEntries(ids.map(id => [id,{id,type:'frame',width:64,height:36}]))};
   const adapter:DesignAdapter = {
+    onInvalidate(callback) { invalidate = callback; },
     hasResources:false, open:ok, openPage:ok, execute:async () => assert.fail('no user scripts'),
     flush:ok, flushPending:async () => { log.push('flush'); }, documentation:ok,
     exportShape:async () => assert.fail('no fallback'), release() {}, close:async () => {},
@@ -42,7 +44,7 @@ async function fixture(t:test.TestContext, diagnostics?: Diagnostics) {
   t.after(() => gateway.shutdown());
   const documentHandle = (await gateway.open(url)).documentHandle!;
   const input = {documentHandle,boardIds:ids};
-  return {adapter, gateway, input, snapshot, log, revoke:() => {allowed=false;}};
+  return {adapter, gateway, input, snapshot, log, invalidate, revoke:() => {allowed=false;}};
 }
 
 test('preview validates IDs and pixel budgets before dispatch and respects credential isolation',async t => {
@@ -272,22 +274,56 @@ test('fixed plugin script bounds actual bytes, isolates failures and waits once'
   assert.equal(waits,1);
 });
 
-test('revoking gateway edit access during rendering withholds all images',async t => {
-  const {gateway,input,adapter} = await fixture(t);
-  let edit = true;
+test('revoking gateway edit access withholds live and cached PNGs from the response, cache and statistics',async t => {
+  const events: Record<string,unknown>[] = [];
+  const {gateway,input,adapter} = await fixture(t,new Diagnostics(event=>events.push(event)));
+  const request = {...input,boardIds:[ids[0]],reuse:'snapshot' as const};
+  let edit = true, revoke = true;
   const render = adapter.preview!;
-  adapter.preview = async (...args) => {edit=false;return render(...args);};
+  const work: number[] = [];
+  adapter.preview = async (...args) => {
+    work.push(args[1].length);
+    if (revoke) edit = false;
+    return render(...args);
+  };
   const server = createHttpApp(gateway, async () => ({name:'local', role:edit?'edit':'read'})).listen(0,'127.0.0.1');
   t.after(()=>{server.close();server.closeAllConnections();});
   await once(server,'listening');
-  const result = await fetch('http://127.0.0.1:'+(server.address() as AddressInfo).port+'/mcp',{
-    method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
-    body:JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name:'preview_boards',arguments:input}}),
-  });
-  const response = await result.json();
-  assert.equal(body(response.result).code,'EDIT_DENIED');
-  assert.equal(response.result.content.length,1);
-  assert(!JSON.stringify(response).includes(png));
+  for (revoke of [true,false,true,false]) {
+    edit = true;
+    const result = await fetch('http://127.0.0.1:'+(server.address() as AddressInfo).port+'/mcp',{
+      method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+      body:JSON.stringify({id:1,jsonrpc:'2.0',method:'tools/call',params:{name:'preview_boards',arguments:request}}),
+    });
+    const response = await result.json();
+    if (!revoke) { assert.equal(data(response.result).source,'live'); continue; }
+    assert.equal(body(response.result).code,'EDIT_DENIED');
+    assert.equal(response.result.content.length,1);
+    assert(!JSON.stringify(response).includes(png));
+    const record = events.at(-1)!;
+    assert.equal(record.errorCode,'EDIT_DENIED');
+    assert.equal(record.returnedBoards,0);
+    assert.equal(record.pngBytes,0);
+    assert.deepEqual(record.imageBytes,[]);
+  }
+  assert.deepEqual(work,[1,1,0,1]);
+});
+
+test('retirement during saved reads or during a replay invalidates the cached editor',async t=>{
+  const {gateway:g,input,adapter,invalidate} = await fixture(t);
+  const request = {...input,reuse:'snapshot' as const};
+  await g.preview!(request);
+  const flush = adapter.flushPending;
+  adapter.flushPending = async ()=>{invalidate(fileId,'retire');adapter.flushPending=flush;};
+  await g.read(url);
+  assert.equal(data(await g.preview!(request)).source,'live');
+  const render = adapter.preview!;
+  adapter.preview = async (...args)=>{
+    assert.deepEqual(args[1],[]);
+    invalidate(fileId,'retire');
+    return render(...args);
+  };
+  await assert.rejects(g.preview!(request),{code:'SNAPSHOT_CHANGED'});
 });
 
 test('snapshot preview explicitly replays verified subsets, and keeps only one batch per gateway', async t => {
