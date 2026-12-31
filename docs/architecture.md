@@ -77,6 +77,8 @@ Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in 
 
 Phases do not double-count time. `BUSY` is logged before queue admission. HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation. Only unexpected losses emit `editor_lost`.
 
+For guarded Plugin scripts that return JSON, `waitMs` estimates the time from dispatch to script entry, including transport and layout. `scriptMs` measures the script itself. When either reaches 29.5 seconds, diagnostics report `editor_stalled` for a delayed start or `slow_script` for a long script. Only a delayed start schedules a reload. Binary responses stay on the native image path. After confirming saves the worker records `editor_recycled` with reason `slow_start`, releases the old browser and reopens on demand in the same slot. Reads of saved data never trigger a reload.
+
 Shutdown failures always log `shutdown_failed`, `errorCode`, and `retryMs`, even with routine logging disabled. `test:diagnostics` measures logging overhead.
 
 For upgrades, compare the official 2.20.0 [session routing](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/PluginBridge.ts), [native save handling](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/plugin/src/task-handlers/ExecuteCodeTaskHandler.ts) and [rollback notices](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/RollbackNotices.ts). Run [integration tests](testing.md) against the matching release.

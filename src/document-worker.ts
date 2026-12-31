@@ -19,6 +19,7 @@ export class DocumentWorker {
   private pending = 0;
   private idle?: NodeJS.Timeout;
   private stopping = false;
+  private storageReset = false;
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
     private readonly recovery?: {journal:RecoveryJournal;fileId:string},
@@ -62,6 +63,15 @@ export class DocumentWorker {
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
 
+  // Run once inside the slot, before activation, snapshot checks and write
+  // intent. Use normal save-confirming retirement and retain page bindings.
+  private async recycleStalled() {
+    if (!this.adapter.stalled) return;
+    await this.retire();
+    this.storageReset = true;
+    this.diagnostics.lifecycle('editor_recycled', false, {reason:'slow_start'});
+  }
+
   private async savePending(limitMs?: number) {
     await this.protect(async()=>{ await this.adapter.flushPending(limitMs); await this.saved(); });
   }
@@ -84,6 +94,10 @@ export class DocumentWorker {
     let started = false;
     const run = async () => {
       wait?.check();
+      if (usesEditor && operation !== 'apply_changes' && operation !== 'close_document' && this.adapter.stalled) {
+        await this.recycleStalled();
+        wait?.check();
+      }
       if (operation !== 'apply_changes') wait?.finish();
       return task();
     };
@@ -196,8 +210,10 @@ export class DocumentWorker {
       };
       if (plan.route === 'browserless') { job.wait?.check(); job.wait?.finish(); return dispatch(); }
       const browser = async () => {
-        job.wait?.check(); job.wait?.finish();
+        job.wait?.check();
         checkCancelled(job);
+        await this.recycleStalled();
+        job.wait?.check(); job.wait?.finish();
         try {
           await this.adapter.prepareExecution?.(page);
           // A cold launch can take seconds. Recheck after activation and before the first setter.
@@ -291,6 +307,10 @@ export class DocumentWorker {
         const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply));
         if (save==='wait' && result.isError) await this.savePending();
         else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();
+        if (this.storageReset) {
+          this.storageReset = false;
+          return { ...result, _meta: { ...result._meta, pluginStorageReset: true } };
+        }
         return result;
       } catch (error) {
         if (!(error instanceof GatewayError)) throw new GatewayError('EXECUTION_UNKNOWN','The result was lost. Read saved data before continuing.',true);

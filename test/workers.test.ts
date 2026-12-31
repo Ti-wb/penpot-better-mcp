@@ -73,6 +73,33 @@ function fixture(limit = 2, idleMs = 600_000, queueTimeoutMs?: number) {
   return {gateway, live, adapters, counts, generations, executions, events, peak: () => peak};
 }
 
+test('stall recovery preserves handles and the browser slot, and stops on an unconfirmed save', async t => {
+  const f = fixture(1), g = f.gateway;
+  const a = (await g.open(url(1))).documentHandle!;
+  const b = (await g.openPage(a, id(2))).documentHandle!;
+  const adapter = f.adapters.get(id(1))!, close = adapter.close;
+  t.after(async () => { adapter.close = close; await g.shutdown(); });
+  await g.execute(a, 'increment', 'deferred');
+  let stalled = true, blocked = true;
+  Object.defineProperty(adapter, 'stalled', {get:()=>stalled});
+  adapter.close = async discard => {
+    assert(!discard);
+    if (blocked) throw new GatewayError('SAVE_UNCONFIRMED','blocked',true);
+    await close();
+    stalled = false;
+  };
+  await assert.rejects(g.execute(b, 'not dispatched'), {code:'SAVE_UNCONFIRMED'});
+  assert.equal(f.executions.length, 1);
+  assert(f.live.has(id(1)));
+  blocked = false;
+  const next = await g.execute(b, 'increment');
+  assert.equal(next._meta?.pluginStorageReset, true);
+  assert.equal((await g.execute(a, 'increment'))._meta?.pluginStorageReset, undefined);
+  assert.equal(f.generations.get(id(1)), 2);
+  assert.equal(f.peak(), 1);
+  assert.equal(f.events.filter(e=>e.event==='editor_recycled' && e.reason==='slow_start').length, 1);
+});
+
 test('distinct files overlap; aliases of one file share one queue, adapter and page handles', {timeout: 5000}, async () => {
   const f = fixture(), g = f.gateway, started = gate(), release = gate();
   try {

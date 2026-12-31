@@ -4,6 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig } from '../src/config.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { GatewayError } from '../src/errors.js';
+import { Diagnostics } from '../src/diagnostics.js';
 import { lostTask, normalizeUpstreamResult, persistenceError } from '../src/upstream-result.js';
 
 const text = (value: string): CallToolResult => ({content: [{ type: 'text', text: value }]});
@@ -119,6 +120,50 @@ test('native fallback after a thrown script only probes the original workspace a
   assert.equal(calls.length,2);
   assert(!calls[1].includes('sentinel'));assert(calls[1].includes('penpot.currentFile'));
   assert.equal(adapter['editor']!.pending,false);
+});
+
+test('only a slow start marks an editor for recycling, preserving script results and logs', async t => {
+  let now = 1000, startup = 0, runtime = 0, skew = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(performance, 'now', () => now);
+  const events: Record<string, unknown>[] = [];
+  const adapter = new HeadlessAdapter(loadConfig({}), new Diagnostics(e => events.push(e)));
+  const target = {fileId:'file', pageId:'page', url:'https://penpot.example'};
+  const penpot = {currentFile:{id:target.fileId}, currentPage:{id:target.pageId}};
+  Object.assign(adapter, {
+    editor:{target,ready:true, nativeSave:true, saves:new Set(), page:{isClosed:()=>false}},
+    browser:{isConnected:()=>true}, context:{},
+    client:{callTool: async ({arguments:args}: {arguments:{code:string}}) => {
+      now += startup;
+      const run = new Function('penpot','Date','work','return (async()=>{'+args.code+'})()');
+      const value = await run(penpot, {now:()=>now+skew}, () => {now += runtime;});
+      if (value instanceof Uint8Array) return {content:[{type:'image',mimeType:'image/png',data:'AQ=='}]};
+      return text(JSON.stringify({result:value,log:['private log']}));
+    }},
+  });
+  const execute = async () => {
+    const result = await adapter.execute(target,'work();return {privateValue:42};');
+    assert.deepEqual(result.content,text(JSON.stringify({result:{privateValue:42},log:['private log']})).content);
+    assert.equal(result._meta?.saveState, 'confirmed');
+    return result._meta;
+  };
+  startup = 10; runtime = 30_000;
+  await execute();
+  assert.equal(events.at(-1)?.event, 'slow_script');
+  assert(!adapter.stalled);
+  runtime = 0; skew = 60_000;
+  await execute();
+  assert(!adapter.stalled, 'a wall clock jump must not retire the editor');
+  skew = 0; startup = 29_500;
+  assert.equal((await adapter.execute(target,'return new Uint8Array([1])')).content[0].type,'image');
+  runtime = 23;
+  assert.equal((await execute())?.editorStalled, true);
+  assert(adapter.stalled);
+  const event = events.at(-1);
+  assert.equal(event?.event, 'editor_stalled');
+  assert.equal(event?.waitMs, startup);
+  assert.equal(event?.scriptMs, runtime);
+  assert(!JSON.stringify(events).includes('private'));
 });
 
 test('missing save support on modern releases cannot select the legacy UI heuristic',async()=>{

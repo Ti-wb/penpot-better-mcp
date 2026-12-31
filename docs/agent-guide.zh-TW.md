@@ -105,6 +105,8 @@
 
 每位 Agent 建議用**獨立憑證**連到同一個 Gateway。不同憑證有各自的 handle 和 Plugin 暫存。共用憑證也會共用暫存。請在 client 保留進度。切頁可保留暫存，關閉該編輯器最後一個 handle、閒置回收、容量回收和復原都可能清空暫存。
 
+腳本遲遲無法開始時，回應可能附上 `_meta.editorStalled`。下次操作編輯器前，Gateway 會先確認儲存，再重建編輯器。既有 handle 保留原本的目標頁面。重建後第一份 `execute_code` 結果會附上 `_meta.pluginStorageReset: true`。請在外掛暫存以外保留重要 ID。無法確認儲存時，請依下方復原步驟處理。
+
 同一檔案跨頁依序執行，不同檔案可並行。每次檔案編輯可傳入新的 UUID 作為 `queueId`。相同憑證可另行呼叫 `queued_edit({documentHandle,queueId})`，查看 `ahead` 還有幾個工作，等待中可傳 `cancel:true`。收到 `ALREADY_DISPATCHED`、`NOT_QUEUED` 或查無 ID 時，不能據此重送。
 
 版本檢查在先前工作儲存後進行，保護範圍是單次呼叫。人類、其他 Gateway 或未儲存的內容仍可能介入。若沒有快照，請把相依的讀取、比較、更新放在同一個腳本裡。

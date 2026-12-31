@@ -32,6 +32,9 @@ function rejectionCode(result: CallToolResult): string | undefined {
 interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; saveDeadline?: number; }
 const saveWaitMs = 30_000;
 const saveRecheckMs = 3_000;
+// The plugin can wait 30 s for layout before it enters the script. Allow
+// for timer granularity, but never infer a stall from the whole RPC duration.
+const slowStartMs = 29_500;
 
 interface Editor {
   target: DocumentTarget;
@@ -48,6 +51,7 @@ interface Editor {
   saveFailed: boolean;
   needsSaveCheck: boolean;
   saveStuck?: boolean;
+  stalled?: boolean;
 }
 
 // Some CDP and Playwright calls ignore the page's default timeout when a
@@ -83,6 +87,7 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private get page() { return this.editor?.page; }
   get hasResources() { return !!(this.browser || this.context || this.client || this.sockets.size); }
+  get stalled() { return !!this.editor?.stalled && !this.editor.lost; }
 
   get editorStatus() {
     return !this.editor ? 'idle' as const : this.editor.lost ? 'offline' as const :
@@ -573,18 +578,40 @@ export class HeadlessAdapter implements DesignAdapter {
     const mismatch = `{gatewayContext:${JSON.stringify(marker)},actual:{fileId:penpot.currentFile?.id??null,pageId:penpot.currentPage?.id??null}}`;
     // A global plugin can leave the workspace during a script. In that case
     // the official handler may skip its save wait. Never acknowledge that edit.
-    const result = await this.call('execute_code', { code: `if(${wrongFile}${wrongPage}) return ${mismatch};
+    const sent = performance.now();
+    let result = await this.call('execute_code', { code: `if(${wrongFile}${wrongPage}) return ${mismatch};
+const gatewayStart = Date.now(), gatewayWait = gatewayStart - ${Date.now()};
 const gatewayValue = await (async()=>{
 ${code}
 })();
 if(${wrongFile}) return {...${mismatch},afterExecution:true};
+const gatewayDuration = Date.now() - gatewayStart;
+if ((gatewayWait >= ${slowStartMs} || gatewayDuration >= ${slowStartMs}) && !(gatewayValue instanceof Uint8Array))
+  return {gatewayTiming:${JSON.stringify(marker)},waitMs:gatewayWait,scriptMs:gatewayDuration,value:gatewayValue};
 return gatewayValue;` }, options);
-    // Only decode the failure marker. Large successful reads keep the same
-    // upstream shape and avoid an additional JSON parse or RPC.
+    // Only slow JSON results and context failures need decoding. Preserve
+    // binary responses, logs, and the normal single-RPC preview path.
     const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
     if (text?.type === 'text') {
-      let value;
-      try { value = JSON.parse(text.text).result; } catch { return result; }
+      let body;
+      try { body = JSON.parse(text.text); } catch { return result; }
+      const value = body.result;
+      if (value?.gatewayTiming === marker) {
+        const {waitMs, scriptMs} = value;
+        const unwrapped = JSON.stringify({...body, result:value.value});
+        result = {...result, content:result.content.map(item => item === text ? {...text, text:unwrapped} : item)};
+        // Chromium and Node are on the same host. Ignore wall clock jumps.
+        if (this.editor?.ready && !this.editor.lost && !result.isError &&
+            Number.isSafeInteger(waitMs) && Number.isSafeInteger(scriptMs) && waitMs >= 0 && scriptMs >= 0 &&
+            waitMs + scriptMs <= performance.now() - sent + 1000) {
+          const stalled = waitMs >= slowStartMs;
+          this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', false, {waitMs,scriptMs});
+          if (stalled) {
+            this.editor.stalled = true;
+            result = {...result, _meta:{...result._meta, editorStalled:true}};
+          }
+        }
+      }
       if (value?.gatewayContext === marker) {
         if (value.afterExecution) {
           await this.close(true);

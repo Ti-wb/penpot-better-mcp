@@ -77,6 +77,8 @@ flowchart LR
 
 各階段不重複計時。`BUSY` 在進佇列前記錄。HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分，只有非預期遺失才記錄 `editor_lost`。
 
+針對回傳 JSON 且有工作區檢查的外掛腳本，`waitMs` 估算派送到腳本開始前的時間，包含傳輸與排版。`scriptMs` 計算腳本本身的執行時間。任一項達 29.5 秒就會記錄診斷事件。開始前等待過長會記為 `editor_stalled`，只有腳本本身耗時則記為 `slow_script`。僅前者安排重建。二進位圖片維持原生回傳方式。確認儲存並關閉舊瀏覽器後，會記錄 `editor_recycled` 與原因 `slow_start`，再依需求使用同一名額重開。讀取已儲存資料不會觸發重建。
+
 即使停用一般紀錄，關機失敗仍輸出 `shutdown_failed`、`errorCode` 與 `retryMs`。`test:diagnostics` 用來量測紀錄開銷。
 
 升級時請核對官方 2.20.0 的[連線配對](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/PluginBridge.ts)、[原生儲存](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/plugin/src/task-handlers/ExecuteCodeTaskHandler.ts)與[回滾通知](https://github.com/penpot/penpot/blob/2.20.0/mcp/packages/server/src/RollbackNotices.ts)，再執行[整合驗收](testing.zh-TW.md)。

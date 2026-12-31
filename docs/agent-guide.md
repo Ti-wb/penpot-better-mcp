@@ -105,6 +105,8 @@ Limits apply to source boards even for thumbnails. Allow at most 16,384 pixels p
 
 All agents should use the same gateway with **separate credentials**. Each credential has its own handles and Plugin storage. Agents sharing one credential also share storage. Keep progress client-side. Switching pages retains storage, while closing the last handle for that editor, idle reclamation, eviction and recovery can clear it.
 
+A delayed script start can set `_meta.editorStalled`. Before the next editor operation the gateway confirms pending saves and starts a fresh editor. Existing handles keep their page targets. The first subsequent `execute_code` result includes `_meta.pluginStorageReset: true`. Keep IDs outside Plugin storage. If saving fails, use the recovery steps below.
+
 All pages of a file share a FIFO. Other files can run in parallel. Use a fresh UUID as `queueId` for each file edit. A second call from the same credential can check `queued_edit({documentHandle,queueId})` or pass `cancel:true` while waiting. `ahead` counts earlier jobs. `ALREADY_DISPATCHED`, `NOT_QUEUED` or an absent ID never justify replay.
 
 The version check runs after earlier writes have drained. It protects one call. Human editors, unsaved changes and other gateways can intervene. Without a snapshot, put dependent read, comparison and update in one script.

@@ -5,7 +5,8 @@ import { GatewayError } from './errors.js';
 
 export type Operation = 'create_file' | 'gateway_status' | 'list_documents' | 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'apply_changes' | 'execute_code' | 'flush_document' | 'export_shape' | 'preview_boards' | 'export_saved_fill' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
 type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs';
-type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'rescue_save_observed' | 'rescue_no_pending' | 'rescue_unconfirmed';
+type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'rescue_save_observed' | 'rescue_no_pending' | 'rescue_unconfirmed'
+  | 'editor_stalled' | 'slow_script' | 'editor_recycled';
 type RecordSink = (record: Record<string, unknown>) => void;
 interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; backendCalls: number; backendBytes:number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
 interface Scope {
@@ -95,9 +96,9 @@ export class Diagnostics {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (scope?.live.value) scope.timing[name]++;
   }
-  lifecycle(event: Lifecycle, forced = false) {
+  lifecycle(event: Lifecycle, forced = false, details?: { waitMs: number; scriptMs: number } | { reason: 'slow_start' }) {
     if (!this.sink) return;
     const scope = this.context.getStore();
-    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, nodeRssBytes: process.memoryUsage().rss });
+    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, ...details, nodeRssBytes: process.memoryUsage().rss });
   }
 }
