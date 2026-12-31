@@ -446,6 +446,41 @@ test('version checks run inside the file queue after the previous save, includin
   }finally{await g.shutdown();}
 });
 
+test('management preserves the dispatched outcome and expires all handles when a browser cannot close', async () => {
+  for (const failure of ['cleanup','script','save']) {
+    let clears = 0, scripts = 0;
+    const f = fixture(2,600_000,undefined,{clear(){ clears++; },read:async()=>ok});
+    const g = f.gateway;
+    const a = (await g.open(url(1))).documentHandle!;
+    const b = (await g.open(url(2))).documentHandle!;
+    const adapter = f.adapters.get(id(1))!, other = f.adapters.get(id(2))!;
+    const close = adapter.close, closeOther = other.close;
+    adapter.close = async()=>{ throw new GatewayError('BROWSER_CLOSE_FAILED','still connected'); };
+    if (failure === 'save') other.close = async()=>{ throw new GatewayError('SAVE_UNCONFIRMED','late edit',true); };
+    adapter.execute = async()=>{
+      scripts++;
+      if (failure === 'script') throw new GatewayError('EXECUTION_UNKNOWN','lost',true);
+      return {...ok,_meta:{saveState:'confirmed'}};
+    };
+    try {
+      const run = g.execute(a,'management','wait',{scope:'management'});
+      if (failure === 'script') await assert.rejects(run,{code:'EXECUTION_UNKNOWN',outcomeUnknown:true});
+      else if (failure === 'save') await assert.rejects(run,{code:'SAVE_UNCONFIRMED',outcomeUnknown:true});
+      else assert.deepEqual(await run,{...ok,_meta:{saveState:'confirmed',cleanupError:'BROWSER_CLOSE_FAILED'}});
+      assert.equal(scripts,1);
+      assert.equal(clears,1);
+      assert.equal((await g.pendingReviews()).count,failure === 'cleanup' ? 0 : 1);
+      assert.equal(g['pool'].residentCount,failure === 'save' ? 2 : 1);
+      for (const handle of [a,b]) await assert.rejects(g.inspect(handle),{code:'UNKNOWN_DOCUMENT'});
+    } finally {
+      adapter.close = close;
+      other.close = closeOther;
+      await g.shutdown();
+    }
+    assert.equal(f.live.size,0);
+  }
+});
+
 test('credential boundaries protect handles and queue cancellation, not concurrent writes to one file', {timeout:5000}, async()=>{
   const log:string[]=[],started=gate(),release=gate();
   const asA=<T>(fn:()=>T)=>clientContext.run('a',fn);

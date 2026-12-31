@@ -46,7 +46,7 @@ flowchart LR
 
 未使用的 handle 會在 `PENPOT_HANDLE_TTL_MS`（預設一小時）後過期，每分鐘至少檢查一次。容量已滿時，成功開檔才會取代閒置超過 `PENPOT_IDLE_MS`（預設十分鐘）且最久未使用的 handle。排隊和執行中的工作會保留 handle。開檔中途取消不會發出 handle。清空 worker 仍會先確認儲存。單獨回收瀏覽器不會讓 handle 失效。
 
-`scope:"management"` 會暫停接受新工作，等先前操作與儲存完成，執行已授權的腳本，結束後清除全部 handle 和快取。仍有檔案待復原時會拒絕管理操作。任意 JavaScript 必須由受信任的工具主動宣告範圍。排程器無法提供跨系統交易，也無法將 `penpotMgmt` 的權限限於一份檔案。
+`scope:"management"` 會暫停接受新工作，等先前操作與儲存完成，執行已授權的腳本，結束後即使瀏覽器關閉失敗也會清除全部 handle 和快取。此時原結果會在 `_meta.cleanupError` 附上 `BROWSER_CLOSE_FAILED`，請勿因此重送腳本。腳本或儲存錯誤優先於清理警告。仍有檔案待復原時會拒絕管理操作。任意 JavaScript 必須由受信任的工具主動宣告範圍。排程器無法提供跨系統交易，也無法將 `penpotMgmt` 的權限限於一份檔案。
 
 ## 儲存與核對
 

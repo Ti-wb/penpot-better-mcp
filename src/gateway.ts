@@ -27,6 +27,7 @@ interface Entry { key:string; fileId: string; adapter: DesignAdapter; worker: Do
 interface Handle { entry: Entry; active: number; usedAt: number; }
 interface GatewayLimits { handleTtlMs?: number; queueTimeoutMs?: number; }
 const handleLimit = 128;
+const browserCloseFailed = (error: unknown) => error instanceof GatewayError && error.code === 'BROWSER_CLOSE_FAILED';
 
 // A timeout can reach the caller while the original operation still owns
 // admission, its handle and the browser. Shutdown drains that original work.
@@ -269,11 +270,25 @@ export class Gateway implements GatewayApi {
       const entry=this.target(handle);
       await this.journal?.assertReady(entry.fileId);
       await this.prepareManagement();
-      try { return await entry.worker.execute(handle, code, 'wait', options, reply); }
+      let result;
+      try { result = await entry.worker.execute(handle, code, 'wait', options, reply); }
       finally {
         this.reader?.clear();
-        await this.releaseEntries([...this.workers.values()]);
+        try { await this.releaseEntries([...this.workers.values()]); }
+        catch (error) {
+          // Failed workers own their slots until idle cleanup succeeds, but
+          // management invalidates their handles along with everyone else's.
+          for (const [id,held] of this.handles) held.entry.worker.release(id);
+          this.handles.clear();
+          // A cleanup failure must never replace the script's exception or
+          // invite a replay of an already completed management operation.
+          if (result) {
+            if (!browserCloseFailed(error)) throw error;
+            result = {...result, _meta:{...result._meta, cleanupError:'BROWSER_CLOSE_FAILED'}};
+          }
+        }
       }
+      return result;
     }, options.signal));
     return withTimeoutReply(reply => this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options, reply)));
   }
@@ -367,8 +382,9 @@ export class Gateway implements GatewayApi {
       for (const [handle,owner] of this.handles) if (owner.entry===entry) this.handles.delete(handle);
       this.workers.delete(entry.key);
     }));
-    const failed=results.find(r=>r.status==='rejected');
-    if (failed?.status==='rejected') throw failed.reason;
+    // A delayed browser exit must not hide another editor's save failure.
+    const failures=results.filter(r=>r.status==='rejected');
+    if (failures.length) throw (failures.find(r=>!browserCloseFailed(r.reason)) ?? failures[0]).reason;
   }
   async releaseDisabled(allowed:Set<string>) {
     const disabled=(entry:Entry)=>!allowed.has(entry.key.split(':')[0]);
