@@ -11,6 +11,7 @@ export interface Config {
   writeMode: 'auto' | 'browser';
   routing: 'explicit' | 'paired';
   timeoutMs: number;
+  saveReplyMs: number;
   idleMs: number;
   handleTtlMs: number;
   diagnostics: boolean;
@@ -39,6 +40,7 @@ export function loadConfig(env = process.env): Config {
     upstreamWs: env.PENPOT_UPSTREAM_WS || 'ws://127.0.0.1:14402',
     pluginWsPath: env.PENPOT_PLUGIN_WS_PATH || siteUrl(base, 'mcp/ws').pathname,
     timeoutMs: positive(env.PENPOT_TIMEOUT_MS, 120_000),
+    saveReplyMs: positive(env.PENPOT_SAVE_REPLY_MS, 55_000),
     idleMs: positive(env.PENPOT_IDLE_MS, 600_000),
     handleTtlMs: positive(env.PENPOT_HANDLE_TTL_MS, 3_600_000),
     diagnostics: env.PENPOT_DIAGNOSTICS !== 'false',

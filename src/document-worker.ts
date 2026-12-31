@@ -4,7 +4,7 @@ import { conflict, directChanges, planBatch, pluginCode, unconfirmed, verifyBatc
   type Batch, type IdMap, type Plan, type Snapshot } from './changes.js';
 import type { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
-import { checkCancelled, FileQueue, QueueWait, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
+import { checkCancelled, FileQueue, QueueWait, type ExecuteOptions, type QueuedEdit, type WriteReply } from './file-queue.js';
 import type { SavedDocumentReader } from './backend-reader.js';
 import { randomUUID } from 'node:crypto';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
@@ -42,10 +42,10 @@ export class DocumentWorker {
       if (created && error.code === 'SAVE_UNCONFIRMED') this.diagnostics.lifecycle('save_unconfirmed');
     }
   }
-  private beforeRescue(reply?: (error: unknown) => void) {
+  private beforeRescue(reply?: WriteReply) {
     return async (error: GatewayError) => {
       await this.suspend(error);
-      reply?.(error);
+      reply?.send(error);
     };
   }
   private async protect<T>(task:()=>Promise<T>) {
@@ -221,7 +221,7 @@ export class DocumentWorker {
       } catch (error) { this.adapter.release(target); throw error; }
     }, {state:'waiting', signal});
   }
-  applyBatch(target: DocumentTarget, batch: Batch, signal: AbortSignal | undefined, liveEditor: () => boolean, reply?: (error: unknown) => void) {
+  applyBatch(target: DocumentTarget, batch: Batch, signal: AbortSignal | undefined, liveEditor: () => boolean, reply?: WriteReply) {
     const job: QueuedEdit = { state: 'waiting', owner: currentClient(), id: batch.queueId, signal };
     return this.serial('apply_changes', async () => {
       const store = this.reader!.changes!;
@@ -259,7 +259,7 @@ export class DocumentWorker {
     }, job);
   }
 
-  private async commitBatch(page: DocumentTarget, before: Snapshot, plan: Plan, job: QueuedEdit, reply?: (error: unknown) => void) {
+  private async commitBatch(page: DocumentTarget, before: Snapshot, plan: Plan, job: QueuedEdit, reply?: WriteReply) {
     const store = this.reader!.changes!;
     const direct = plan.route === 'browserless' ? directChanges(plan) : undefined;
     const code = direct ? undefined : pluginCode(plan);
@@ -274,7 +274,7 @@ export class DocumentWorker {
         ids = direct.tempIdToRealId;
       } else {
         this.queue.defer(this);
-        const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply));
+        const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply),reply);
         const item = result.content.find(part => part.type === 'text');
         const body = item?.type === 'text' ? JSON.parse(item.text) : undefined;
         if (result.isError && body?.outcomeUnknown === false &&
@@ -294,7 +294,7 @@ export class DocumentWorker {
     }
     let after: Snapshot, shapeIds: string[];
     try {
-      after = await store.snapshot(page);
+      after = reply ? await reply.confirming(() => store.snapshot(page)) : await store.snapshot(page);
       shapeIds = verifyBatch(before, after, plan, ids);
       this.diagnostics.verified(true);
     } catch {
@@ -305,7 +305,7 @@ export class DocumentWorker {
     return { snapshotId: after.snapshotId, revision: after.revn, tempIdToRealId: ids, shapeIds };
   }
 
-  execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}, reply?: (error: unknown) => void) {
+  execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}, reply?: WriteReply) {
     const job: QueuedEdit = {state:'waiting',owner:currentClient(),id:options.queueId,signal:options.signal};
     return this.serial('execute_code', async () => {
       const target = this.target(handle);
@@ -337,10 +337,10 @@ export class DocumentWorker {
       try {
         checkCancelled(job);
         job.state='dispatched';
-        const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply));
+        const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply),reply);
         if (save==='wait' && result.isError) await this.savePending();
         else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();
-        return this.editorResult(result, true);
+        return this.editorResult(result, !reply?.pending);
       } catch (error) {
         if (!(error instanceof GatewayError)) throw new GatewayError('EXECUTION_UNKNOWN','The result was lost. Read saved data before continuing.',true);
         if (!error.outcomeUnknown) await this.savePending();

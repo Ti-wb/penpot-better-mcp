@@ -1,7 +1,7 @@
 import { maxPreviewBoards, previewSchema, type PreviewCache } from './preview.js';
 import { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
-import { FileQueue, QueueWait, type ExecuteOptions } from './file-queue.js';
+import { FileQueue, QueueWait, WriteReply, type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
 import { batchSchema, type BatchInput } from './changes.js';
@@ -25,15 +25,9 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
 interface Entry { key:string; fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 
 interface Handle { entry: Entry; active: number; usedAt: number; }
-interface GatewayLimits { handleTtlMs?: number; queueTimeoutMs?: number; }
+interface GatewayLimits { handleTtlMs?: number; queueTimeoutMs?: number; saveReplyMs?: number; }
 const handleLimit = 128;
 const browserCloseFailed = (error: unknown) => error instanceof GatewayError && error.code === 'BROWSER_CLOSE_FAILED';
-
-// A timeout can reach the caller while the original operation still owns
-// admission, its handle and the browser. Shutdown drains that original work.
-function withTimeoutReply<T>(run: (reply: (error: unknown) => void) => Promise<T>) {
-  return new Promise<T>((resolve, reject) => run(reject).then(resolve, reject));
-}
 
 /** One FIFO per file. Each authenticated client has its own editor and handles. */
 export class Gateway implements GatewayApi {
@@ -41,6 +35,7 @@ export class Gateway implements GatewayApi {
   private readonly previews: PreviewCache = {};
   private readonly handles = new Map<string, Handle>();
   private readonly queueTimeoutMs: number;
+  private readonly saveReplyMs: number;
   private readonly sweeper: NodeJS.Timeout;
   private readonly adapters = new WeakSet<DesignAdapter>();
   private readonly pool: WorkerPool;
@@ -61,6 +56,7 @@ export class Gateway implements GatewayApi {
     private readonly journal = reader ? new RecoveryJournal(baseUrl) : undefined,
     limits: GatewayLimits = {}) {
     this.queueTimeoutMs = limits.queueTimeoutMs ?? 120_000;
+    this.saveReplyMs = Math.min(limits.saveReplyMs ?? 55_000, this.queueTimeoutMs);
     const ttl = limits.handleTtlMs ?? 3_600_000;
     this.sweeper = setInterval(() => {
       if (this.stopping || this.maintenance) return;
@@ -79,7 +75,7 @@ export class Gateway implements GatewayApi {
         const batch = result.data;
         const target = documentPage(batch.url, this.baseUrl, batch.pageId);
         const fileId = target.fileId;
-        return withTimeoutReply(reply => this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
+        return this.writeReply(reply => this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
           entry => entry.worker.applyBatch(target, batch, signal, () =>
             [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources), reply), signal));
       };
@@ -97,6 +93,17 @@ export class Gateway implements GatewayApi {
       this.list = (options: ListOptions = {}) => this.admit('list_documents', () =>
         this.diagnostics.run('list_documents', performance.now(), 0, () => list(options)));
     }
+  }
+  // Start the clock before admission. The timer is armed only while checking
+  // an accepted write. Shutdown and file admission drain the original promise.
+  private writeReply<T>(run: (reply: WriteReply) => Promise<T>) {
+    return new Promise<T>((resolve, reject) => {
+      const reply = new WriteReply(performance.now() + this.saveReplyMs, error => {
+        if (error.code === 'SAVE_PENDING') this.diagnostics.lifecycle('save_pending');
+        reject(error);
+      });
+      run(reply).then(resolve,reject);
+    });
   }
   private adapter(fileId?: string) {
     const adapter = this.createAdapter(fileId);
@@ -266,7 +273,7 @@ export class Gateway implements GatewayApi {
   }
   inspect(handle: string) { return this.use('inspect_document', handle, e => e.worker.inspect(handle)); }
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
-    if (options.scope==='management') return withTimeoutReply(reply => this.exclusive(async()=>{
+    if (options.scope==='management') return this.writeReply(reply => this.exclusive(async()=>{
       const entry=this.target(handle);
       await this.journal?.assertReady(entry.fileId);
       await this.prepareManagement();
@@ -290,7 +297,7 @@ export class Gateway implements GatewayApi {
       }
       return result;
     }, options.signal));
-    return withTimeoutReply(reply => this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options, reply)));
+    return this.writeReply(reply => this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options, reply)));
   }
   queuedByUrl(url: string, queueId: string, cancel: boolean) {
     const { fileId } = parseDocument(url, this.baseUrl);

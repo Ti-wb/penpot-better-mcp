@@ -4,6 +4,7 @@ import { loadConfig } from '../src/config.js';
 import { GatewayError } from '../src/errors.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { Gateway } from '../src/gateway.js';
+import { Diagnostics } from '../src/diagnostics.js';
 import { clientContext } from '../src/access.js';
 
 const base = 'https://penpot.example.com';
@@ -34,6 +35,56 @@ test('a crashed page cannot hold a finished call in console cleanup', async t =>
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const adapter = adapterWith({page: {isClosed: () => false}, devtools: {send: never}});
   assert.deepEqual((await settle(t, adapter.documentation('high_level_overview', {}))).value, ok);
+});
+
+for (const success of [true, false]) test('a pending save keeps the FIFO through late ' + (success ? 'success' : 'failure'), async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  t.mock.method(performance,'now',()=>Date.now());
+  const events: Record<string, unknown>[] = [];
+  let calls = 0, reads = 0, release!: () => void;
+  const gate = new Promise<void>(resolve=>{release = resolve;});
+  const adapter = adapterWith({pending:false, needsSaveCheck:false, page:{isClosed:()=>false, evaluate:async()=>{
+    await gate;
+    if (!success) throw Error('failed probe');
+    return {saved:true,buffered:false};
+  }}});
+  adapter.open = async target => {
+    Object.assign(adapter['editor']!, {target,file:adapter['binding'](target).file});
+    return ok;
+  };
+  adapter.prepareExecution = async () => {};
+  Object.assign(adapter['client']!, {callTool:async()=>{calls++; t.mock.timers.tick(52_000); return ok;}});
+  const gateway = new Gateway(()=>adapter,base,600_000,new Diagnostics(event=>events.push(event)),1,
+    {clear(){},read:async()=>{reads++; return ok;}},undefined,{queueTimeoutMs:55_000});
+  const {documentHandle} = await gateway.open(url);
+  const abort = new AbortController();
+  const queueId = '4d3e0710-c784-4116-833e-61e8d64f4444';
+  let replied = false;
+  const write = assert.rejects(gateway.execute(documentHandle!,'edit','wait',{signal:abort.signal,queueId}),
+    {code:'SAVE_PENDING',outcomeUnknown:true}).then(()=>{replied = true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,1);
+  t.mock.timers.tick(2999);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert(!replied);
+  t.mock.timers.tick(1);
+  await write;
+  abort.abort();
+  assert.deepEqual(gateway.queued(documentHandle!,queueId,false),{state:'dispatched',ahead:0});
+  assert.equal((await gateway.pendingReviews()).count,0);
+  const read = gateway.read(url);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,0);
+  release();
+  const saved = await settle(t,read,50);
+  assert.equal((saved.value as {_meta?:{unsavedEdits?:boolean}})._meta?.unsavedEdits,success ? undefined : true);
+  assert.equal((await gateway.pendingReviews()).count, success ? 0 : 1);
+  assert.deepEqual(gateway.queued(documentHandle!,queueId,false),{state:'absent',ahead:0});
+  assert.equal(calls,1);
+  assert.equal(events.filter(e=>e.event==='save_pending').length,1);
+  assert.equal(events.find(e=>e.event==='request' && e.operation==='execute_code')?.outcome,success ? 'ok' : 'error');
+  if (!success) await adapter.close(true);
+  await settle(t,gateway.shutdown(),50);
 });
 
 test('a frozen page reports an unconfirmed save instead of waiting forever', async t => {

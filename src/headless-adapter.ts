@@ -10,6 +10,7 @@ import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol
 import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
 import { WebSocket } from 'ws';
 import type { Config } from './config.js';
+import type { WriteReply } from './file-queue.js';
 import { parseDocument, targetPage, type DocumentTarget } from './document.js';
 import type { DesignAdapter, ExportOptions, OnTimeout, PreviewOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
@@ -729,7 +730,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.assertCertain(target);
   }
 
-  async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait', onTimeout: OnTimeout = async () => {}) {
+  async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait', onTimeout: OnTimeout = async () => {}, reply?: WriteReply) {
     await this.prepareExecution(target);
     const editor = this.editor!;
     const previous = { pending:editor.pending, needsSaveCheck:editor.needsSaveCheck };
@@ -761,7 +762,9 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
       return result;
     }
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
-    if (save === 'wait' || (editor.nativeSave && result.isError)) await this.waitForSave();
+    if (save === 'wait' && reply && !result.isError && (editor.pending || editor.needsSaveCheck))
+      await reply.confirming(() => this.waitForSave());
+    else if (save === 'wait' || (editor.nativeSave && result.isError)) await this.waitForSave();
     this.assertCertain(target);
     const confirmed = !result.isError && !this.editor?.pending && !this.editor?.needsSaveCheck;
     return { ...result, _meta: { ...result._meta, saveState: confirmed ? 'confirmed' : 'not_confirmed' } };

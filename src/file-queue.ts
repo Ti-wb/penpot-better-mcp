@@ -6,6 +6,24 @@ import { GatewayError } from './errors.js';
 // its verification must finish even after the MCP transport disappears.
 export const requestSignal = new AsyncLocalStorage<AbortSignal>();
 
+// Only the client reply has a soft deadline. Acknowledging a slow save
+// must never release the FIFO, clear a write intent or start a second edit.
+export class WriteReply {
+  pending = false;
+  constructor(private readonly deadline: number, readonly send: (error: GatewayError) => void) {}
+
+  async confirming<T>(task: () => Promise<T>): Promise<T> {
+    if (this.pending) return task();
+    const timer = setTimeout(() => {
+      this.pending = true;
+      this.send(new GatewayError('SAVE_PENDING',
+        'The write was dispatched. Save verification continues. Do not resend. Use read_document to check the saved data and any recovery notice.', true));
+    }, Math.max(1, Math.ceil(this.deadline - performance.now())));
+    try { return await task(); }
+    finally { clearTimeout(timer); }
+  }
+}
+
 export class QueueWait {
   private readonly controller = new AbortController();
   readonly signal: AbortSignal;

@@ -113,6 +113,29 @@ async function connect(t: test.TestContext, g: Gateway) {
   return client;
 }
 
+test('a pending direct batch retains the write intent until saved readback verifies it', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  t.mock.method(performance,'now',()=>Date.now());
+  let submitted = 0, release!: () => void;
+  const gate = new Promise<void>(resolve=>{release=resolve;});
+  const g = gateway({writeMode:'auto',submit:async()=>{submitted++;},snapshot:async()=>{
+    if (submitted) await gate;
+    return before; // The backend accepted the call but the saved rename is missing.
+  }});
+  const queueId = randomUUID();
+  const write = assert.rejects(g.apply!({...input,queueId}),{code:'SAVE_PENDING',outcomeUnknown:true});
+  await nextTurn();
+  assert.equal(submitted,1);
+  t.mock.timers.tick(55_000);
+  await write;
+  assert.deepEqual(g.queuedByUrl(link,queueId,false),{state:'dispatched',ahead:0});
+  const shutdown = g.shutdown();
+  release();
+  await shutdown;
+  assert.equal((await g.pendingReviews()).count,1);
+  assert.equal(submitted,1);
+});
+
 test('a browser batch reports a stall through MCP and a dry run leaves the reset notice for the next script', async t => {
   let saved = before, scripts = 0;
   const g = gateway({writeMode:'browser',snapshot:async()=>saved,submit:unexpected}, {
