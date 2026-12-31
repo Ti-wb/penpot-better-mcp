@@ -4,6 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { GatewayApi } from './gateway.js';
 import { GatewayError, publicError } from './errors.js';
+import { requestSignal } from './file-queue.js';
 import { readSignal } from './read-retry.js';
 import { gatewayInstructions } from './instructions.js';
 import { batchSchema } from './changes.js';
@@ -55,7 +56,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
       : gatewayInstructions,
   });
   const safe = <T>(fn: (args: T, signal: AbortSignal) => Promise<CallToolResult>) => async (args: T, extra:{signal:AbortSignal}) => {
-    try { return await clientContext.run(principal.key ?? principal.name, () => fn(args, extra.signal)); } catch (error) { return { ...json(publicError(error)), isError: true }; }
+    try { return await clientContext.run(principal.key ?? principal.name, () => requestSignal.run(extra.signal, () => fn(args, extra.signal))); } catch (error) { return { ...json(publicError(error)), isError: true }; }
   };
   if (gateway.list) server.registerTool('list_documents', {
     description: 'Find accessible Penpot editor URLs without opening a browser. Omit IDs to list teams. Pass teamId for active projects, then teamId and projectId for files. Use items[].url with read_document or open_document. Use query to filter names within this list. Pass teamId, query and searchFiles=true for cross-project file search. Use path to disambiguate matches. Follow nextOffset until null.',

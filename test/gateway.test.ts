@@ -158,3 +158,33 @@ test('site roots preserve deployment paths and reject ambiguous workspace target
   for (const invalid of ['http://other.test','https://other.test/root%2F','https://user@other.test','https://other.test?q=x'])
     assert.throws(()=>loadConfig({PENPOT_BASE_URL:invalid}));
 });
+
+test('HTTP disconnect during open releases the binding and does not publish a handle', {timeout: 3000}, async () => {
+  const adapter = fake();
+  let started!: () => void, finish!: () => void, disconnected!: () => void, releases = 0;
+  const active = new Promise<void>(r => {started = r;});
+  const hold = new Promise<void>(r => {finish = r;});
+  const gone = new Promise<void>(r => {disconnected = r;});
+  adapter.open = async () => { started(); await hold; return ok; };
+  adapter.release = () => { releases++; };
+  const worker = new DocumentWorker(adapter, base);
+  const server = createHttpApp(worker, 'x'.repeat(32)).listen(0, '127.0.0.1');
+  server.on('request', (_, res) => res.once('close', disconnected));
+  try {
+    await new Promise<void>(r => server.once('listening', r));
+    const controller = new AbortController();
+    const pending = fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/mcp', {
+      method: 'POST', signal: controller.signal,
+      headers: {Authorization: 'Bearer ' + 'x'.repeat(32), 'Content-Type':'application/json', Accept:'application/json, text/event-stream'},
+      body: JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'open_document',arguments:{url}}}),
+    });
+    await active;
+    controller.abort();
+    await assert.rejects(pending, {name:'AbortError'});
+    await gone;
+    finish();
+    await worker.queue.settled();
+    assert.equal(worker.documentCount, 0);
+    assert.equal(releases, 1);
+  } finally { finish(); server.close(); server.closeAllConnections(); await worker.shutdown(); }
+});

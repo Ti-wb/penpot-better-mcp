@@ -2,7 +2,7 @@ import { conflict, directChanges, planBatch, pluginCode, unconfirmed, verifyBatc
   type Batch, type IdMap, type Plan, type Snapshot } from './changes.js';
 import type { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
-import { checkCancelled, FileQueue, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
+import { checkCancelled, FileQueue, QueueWait, type ExecuteOptions, type QueuedEdit } from './file-queue.js';
 import type { SavedDocumentReader } from './backend-reader.js';
 import { randomUUID } from 'node:crypto';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
@@ -63,28 +63,38 @@ export class DocumentWorker {
     const queuedAt = performance.now(), queuedAhead = this.queue.size;
     const usesEditor = operation !== 'read_document' && operation !== 'export_saved_fill';
     if (usesEditor) { clearTimeout(this.idle); this.pending++; }
-    const result = this.queue.enqueue(async () => {
-      try {
-        return await this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
-          if (job) checkCancelled(job);
-          const blocked = this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
-          if (!blocked) await this.queue.switchTo(this);
-          else if (operation !== 'read_document' && operation !== 'close_document')
-            await this.recovery!.journal.assertReady(this.recovery!.fileId);
+    const waiting: QueuedEdit = job ?? {state:'waiting'};
+    const wait = operation === 'close_document' ? undefined : new QueueWait(this.queue.timeoutMs, job?.signal);
+    waiting.wait = wait;
+    let started = false;
+    const run = async () => {
+      wait?.check();
+      if (operation !== 'apply_changes') wait?.finish();
+      return task();
+    };
+    const result = this.queue.enqueue(() => {
+      started = true;
+      return this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
+        if (job) checkCancelled(job);
+        const blocked = this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
+        if (!blocked) await this.queue.switchTo(this);
+        else if (operation !== 'read_document' && operation !== 'close_document')
+          await this.recovery!.journal.assertReady(this.recovery!.fileId);
 
-          // Keep the file FIFO through the HTTP request, but hold the browser slot only
-          // for the save barrier. Browser batches reacquire it after choosing their route.
-          if (!usesEditor || operation === 'apply_changes') {
-            if (!blocked) await this.drainEditor();
-            return this.protect(task);
-          }
-          return this.protect(() => this.scheduler ? this.scheduler.run(operation, task) : task());
-        }, this.scheduler?.id);
-      }
-      finally {
-        if (usesEditor) { this.pending--; this.scheduleIdle(); }
-      }
-    },job);
+        // The save barrier belongs to the earlier edit. Never cancel that save.
+        if (!usesEditor || operation === 'apply_changes') {
+          if (!blocked) await this.drainEditor();
+          return this.protect(run);
+        }
+        return this.protect(() => this.scheduler ? this.scheduler.run(operation, run, wait) : run());
+      }, this.scheduler?.id);
+    }, waiting).catch(error => {
+      if (started) throw error;
+      return this.diagnostics.run<T>(operation, queuedAt, queuedAhead, () => Promise.reject(error), this.scheduler?.id);
+    }).finally(() => {
+      wait?.finish();
+      if (usesEditor) { this.pending--; this.scheduleIdle(); }
+    });
     // Do not retain the last potentially large response in every idle worker.
     this.last = result.then(() => {}, () => {});
     return result;
@@ -121,7 +131,7 @@ export class DocumentWorker {
         this.documents.set(documentHandle, target);
         return { documentHandle, fileId: target.fileId, pageId: target.pageId, result };
       } catch (error) { this.adapter.release(target); throw error; }
-    });
+    }, {state:'waiting', signal});
   }
   inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
   readSaved<T>(task: () => Promise<T>, operation: 'read_document' | 'export_saved_fill' = 'read_document') {
@@ -140,7 +150,7 @@ export class DocumentWorker {
         this.documents.set(documentHandle, target);
         return { documentHandle, fileId: target.fileId, pageId: target.pageId, result };
       } catch (error) { this.adapter.release(target); throw error; }
-    });
+    }, {state:'waiting', signal});
   }
   applyBatch(target: DocumentTarget, batch: Batch, signal: AbortSignal | undefined, liveEditor: () => boolean) {
     const job: QueuedEdit = { state: 'waiting', owner: currentClient(), id: batch.queueId, signal };
@@ -161,8 +171,9 @@ export class DocumentWorker {
         const verified = await this.commitBatch(page, before, plan, job);
         return { ...info, ...verified, dryRun: false, saveState: 'confirmed' as const };
       };
-      if (plan.route === 'browserless') return dispatch();
+      if (plan.route === 'browserless') { job.wait?.check(); job.wait?.finish(); return dispatch(); }
       const browser = async () => {
+        job.wait?.check(); job.wait?.finish();
         checkCancelled(job);
         try {
           await this.adapter.prepareExecution?.(page);
@@ -172,7 +183,7 @@ export class DocumentWorker {
           return await dispatch();
         } finally { this.adapter.release(page); }
       };
-      return this.scheduler ? this.scheduler.run('apply_changes', browser) : browser();
+      return this.scheduler ? this.scheduler.run('apply_changes', browser, job.wait) : browser();
     }, job);
   }
 
@@ -289,7 +300,10 @@ export class DocumentWorker {
   }
   async shutdown(discard = false) {
     this.stopping = true;
-    clearTimeout(this.idle); await this.last; clearTimeout(this.idle);
+    clearTimeout(this.idle);
+    // A cancelled tail can settle before an older job in a standalone worker.
+    if (this.pending) await this.queue.settled();
+    await this.last; clearTimeout(this.idle);
     try {
       const close = async () => {
         if (!discard) return this.closeAdapter();

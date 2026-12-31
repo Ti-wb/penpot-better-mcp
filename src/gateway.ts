@@ -1,13 +1,12 @@
 import { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
-import { type ExecuteOptions } from './file-queue.js';
+import { FileQueue, QueueWait, type ExecuteOptions } from './file-queue.js';
 import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
 import { DocumentWorker } from './document-worker.js';
 import { batchSchema, type BatchInput } from './changes.js';
 import { documentPage, parseDocument } from './document.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
-import { waitForShared } from './read-retry.js';
 import { WorkerPool } from './worker-pool.js';
 import { encodeReadOutput, type ListOptions, type ReadOptions, type SavedDocumentReader } from './backend-reader.js';
 
@@ -24,13 +23,14 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
 interface Entry { key:string; fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 
 interface Handle { entry: Entry; active: number; usedAt: number; }
-interface GatewayLimits { handleTtlMs?: number; }
+interface GatewayLimits { handleTtlMs?: number; queueTimeoutMs?: number; }
 const handleLimit = 128;
 
 /** One FIFO per file. Each authenticated client has its own editor and handles. */
 export class Gateway implements GatewayApi {
   private readonly workers = new Map<string, Entry>();
   private readonly handles = new Map<string, Handle>();
+  private readonly queueTimeoutMs: number;
   private readonly sweeper: NodeJS.Timeout;
   private readonly adapters = new WeakSet<DesignAdapter>();
   private readonly pool: WorkerPool;
@@ -49,6 +49,7 @@ export class Gateway implements GatewayApi {
     private readonly reader?: SavedDocumentReader,
     private readonly journal = reader ? new RecoveryJournal(baseUrl) : undefined,
     limits: GatewayLimits = {}) {
+    this.queueTimeoutMs = limits.queueTimeoutMs ?? 120_000;
     const ttl = limits.handleTtlMs ?? 3_600_000;
     this.sweeper = setInterval(() => {
       if (this.stopping || this.maintenance) return;
@@ -92,7 +93,7 @@ export class Gateway implements GatewayApi {
     const key=this.key(fileId);
     const shared = [...this.workers.values()].find(e=>e.fileId===fileId)?.worker.queue;
     const slot=this.pool.register(()=>worker.retire(),()=>adapter.hasResources);
-    const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared,this.reader,
+    const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared ?? new FileQueue(this.queueTimeoutMs),this.reader,
       this.journal && {journal:this.journal,fileId}, () => this.forgetEmpty(entry), handle => this.publish(handle, entry));
     const entry: Entry = {key,fileId,adapter,pending:0,worker};
     this.workers.set(key,entry);
@@ -113,7 +114,15 @@ export class Gateway implements GatewayApi {
     return this.admit(operation, async () => {
       let entry: Entry;
       // An open waits for empty-worker disposal before reusing the file key.
-      try { entry = getEntry(); while (entry.disposing) { await entry.disposing; entry = getEntry(); } }
+      try {
+        entry = getEntry();
+        while (entry.disposing) {
+          const closing = entry.disposing;
+          const wait = new QueueWait(this.queueTimeoutMs);
+          try { await wait.until(() => closing); } finally { wait.finish(); }
+          entry = getEntry();
+        }
+      }
       catch (error) { return await this.reject(operation, error); }
       entry.pending++;
       try { return await task(entry); }
@@ -245,7 +254,7 @@ export class Gateway implements GatewayApi {
         this.reader?.clear();
         await this.releaseEntries([...this.workers.values()]);
       }
-    });
+    }, options.signal);
     return this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options));
   }
   queuedByUrl(url: string, queueId: string, cancel: boolean) {
@@ -276,7 +285,8 @@ export class Gateway implements GatewayApi {
   }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) {
     return this.admit(name, () => {
-      this.docs ??= new DocumentWorker(this.adapter(), this.baseUrl, this.idleMs, this.diagnostics);
+      this.docs ??= new DocumentWorker(this.adapter(), this.baseUrl, this.idleMs, this.diagnostics,
+        undefined, new FileQueue(this.queueTimeoutMs));
       return this.docs.documentation(name, args);
     });
   }
@@ -319,8 +329,9 @@ export class Gateway implements GatewayApi {
     if (this.stopping || this.maintenance) throw new GatewayError('BUSY','Wait for the active maintenance operation to finish.');
     const operation = Promise.resolve().then(async()=>{
       if (this.pending) {
-        try { await waitForShared(signal, () => new Promise<void>(resolve => { this.drained = resolve; })); }
-        finally { this.drained = undefined; }
+        const wait = new QueueWait(this.queueTimeoutMs, signal);
+        try { await wait.until(() => new Promise<void>(resolve => { this.drained = resolve; })); }
+        finally { wait.finish(); this.drained = undefined; }
       }
       if (signal?.aborted) throw new GatewayError('CANCELLED', 'Request cancelled before dispatch.');
       return task();

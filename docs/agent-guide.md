@@ -107,6 +107,7 @@ For authorized `penpotMgmt` mutations use `scope:"management"`. This waits for e
 | `DOCUMENT_CONTEXT_CHANGED`, `UNKNOWN_DOCUMENT` | Select the intended page or reopen its URL. Discard stale handles. Idle handles may expire. Check saved data before repeating edits |
 | `CANCELLED` | Cancelled before dispatch. Reassess the design before submitting new work |
 | `PLUGIN_PERMISSION_DENIED`, `SCRIPT_SYNTAX_ERROR` | Check the permission or reported syntax and inspect for partial effects |
+| `QUEUE_TIMEOUT`, `CANCELLED` | The requested operation was cancelled before dispatch. Recheck the target before resubmitting. A client-side timeout alone does not establish this |
 | `BUSY`, `MEMORY_PRESSURE`, `WORKER_CAPACITY` | Reduce concurrency, release idle handles and check for unresolved saves. Do not force eviction |
 | `CHANGES_ROLLED_BACK` | Earlier changes may be gone. Check affected IDs in `details.notice` when present. The warning can accompany a later call |
 | `EXECUTION_UNKNOWN`, `SAVE_UNCONFIRMED`, `RECOVERY_REQUIRED` | Never replay. Use `read_document` to compare the saved state. Editing stays paused when `recovery` is present, including across restarts. The operator must [review locally](linux.md) before reopening |

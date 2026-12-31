@@ -1,10 +1,11 @@
+import type { QueueWait } from './file-queue.js';
 import { randomUUID } from 'node:crypto';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import { GatewayError } from './errors.js';
 
 export interface WorkerScheduler {
   readonly id: string;
-  run<T>(operation: Operation, task: () => Promise<T>): Promise<T>;
+  run<T>(operation: Operation, task: () => Promise<T>, wait?: QueueWait): Promise<T>;
   close(task: () => Promise<void>): Promise<void>;
   closed(): void;
 }
@@ -32,15 +33,15 @@ export class WorkerPool {
     const slot: Slot = { id: randomUUID(), busy: false, used: 0, close, hasResources };
     return {
       id: slot.id,
-      run: async <T>(operation: Operation, task: () => Promise<T>) => {
+      run: async <T>(operation: Operation, task: () => Promise<T>, wait?: QueueWait) => {
         // Saved reads and closing evicted handles need no new browser slot.
         // Resident workers still acquire their slot to exclude concurrent eviction.
         if (operation === 'close_document' || operation === 'read_document') {
           await slot.closing;
           if (!this.resident.has(slot)) return task();
         }
-        await this.diagnostics.span('workerWaitMs', () => this.acquire(slot));
-        try { return await task(); }
+        await this.diagnostics.span('workerWaitMs', () => this.acquire(slot, wait));
+        try { wait?.check(); return await task(); }
         finally {
           slot.busy = false; slot.used = performance.now();
           if (!slot.hasResources()) this.resident.delete(slot);
@@ -51,11 +52,27 @@ export class WorkerPool {
       closed: () => { this.resident.delete(slot); this.pump(); },
     };
   }
-  private acquire(slot: Slot): Promise<void> {
+  private acquire(slot: Slot, wait?: QueueWait): Promise<void> {
+    wait?.check();
     if (this.resident.has(slot) && !slot.closing && !slot.busy) {
       slot.busy = true; return Promise.resolve();
     }
-    return new Promise((resolve, reject) => { this.waiters.push({slot, resolve, reject, failed: new Set()}); this.pump(); });
+    return new Promise((resolve, reject) => {
+      const signal = wait?.signal;
+      const detach = () => signal?.removeEventListener('abort', abort);
+      const waiter: Waiter = {slot, failed: new Set(),
+        resolve: () => { detach(); resolve(); }, reject: error => { detach(); reject(error); }};
+      const abort = () => {
+        const index = this.waiters.indexOf(waiter);
+        if (index < 0) return;
+        this.waiters.splice(index, 1);
+        try { wait!.check(); } catch (error) { reject(error); }
+        this.pump();
+      };
+      signal?.addEventListener('abort', abort, {once:true});
+      this.waiters.push(waiter);
+      this.pump();
+    });
   }
   private retire(slot: Slot, close: () => Promise<void>): Promise<void> {
     if (slot.closing) return slot.closing;

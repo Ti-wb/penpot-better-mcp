@@ -121,7 +121,7 @@ test('queue admission, inspection and cancellation by URL stay scoped to the cli
   const first = g.apply!({ ...input, queueId: firstId });
   await started;
   assert.throws(() => g.queuedByUrl(link, firstId, true), { code: 'ALREADY_DISPATCHED' });
-  const next = g.apply!({ ...input, queueId: nextId.toUpperCase() });
+  const next = assert.rejects(g.apply!({ ...input, queueId: nextId.toUpperCase() }), {code:'CANCELLED'});
   assert.deepEqual(g.queuedByUrl(link, nextId, false), { state: 'waiting', ahead: 1 });
   clientContext.run('other', () => {
     assert.deepEqual(g.queuedByUrl(link, nextId, false), { state: 'absent', ahead: 0 });
@@ -141,7 +141,7 @@ test('queue admission, inspection and cancellation by URL stay scoped to the cli
   const abort = new AbortController();
   const cancelled = g.apply!(input, abort.signal);
   abort.abort();
-  const pending = [next, cancelled].map(r => assert.rejects(r, { code: 'CANCELLED' }));
+  const pending = [next, assert.rejects(cancelled, { code: 'CANCELLED' })];
   release();
   await Promise.all([first, ...pending]);
   assert.equal(submissions, 1);

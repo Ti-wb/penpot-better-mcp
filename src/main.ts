@@ -26,7 +26,7 @@ async function main() {
   const diagnostics = new Diagnostics(config.diagnostics ? record => console.error(JSON.stringify(record)) : undefined);
   const gateway = new Gateway(() => new HeadlessAdapter(config, diagnostics, roots, login), config.baseUrl, config.idleMs, diagnostics, config.maxWorkers, new BackendReader(config, diagnostics, fetch, login),
     new RecoveryJournal(config.baseUrl,process.env.GATEWAY_RECOVERY_DIR || resolve(dirname(config.storageState),'recovery')),
-    {handleTtlMs: config.handleTtlMs});
+    {handleTtlMs: config.handleTtlMs, queueTimeoutMs: config.timeoutMs});
   let closeTransport: () => Promise<void>;
   let mcp: ReturnType<typeof createMcpServer> | undefined;
   if (process.argv.includes('--http')) {

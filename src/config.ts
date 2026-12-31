@@ -18,7 +18,7 @@ export interface Config {
 
 export function loadConfig(env = process.env): Config {
   const base = siteRoot(env.PENPOT_BASE_URL || 'https://penpot.example.com');
-  const positive = (value: string | undefined, fallback: number) => { const n = Number(value || fallback); if (!Number.isSafeInteger(n) || n < 1000) throw new Error('Timeouts must be integers >= 1000'); return n; };
+  const positive = (value: string | undefined, fallback: number) => { const n = Number(value || fallback); if (!Number.isSafeInteger(n) || n < 1000 || n > 2_147_483_647) throw new Error('Timeouts must be integers from 1000 to 2147483647'); return n; };
   if (env.PENPOT_DIAGNOSTICS !== undefined && !['true', 'false'].includes(env.PENPOT_DIAGNOSTICS)) throw new Error('PENPOT_DIAGNOSTICS must be true or false');
   const writeMode = env.PENPOT_WRITE_MODE || 'auto';
   if (writeMode !== 'auto' && writeMode !== 'browser') throw new Error('Use auto or browser write mode.');

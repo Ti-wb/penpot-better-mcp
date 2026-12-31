@@ -107,6 +107,7 @@
 | `DOCUMENT_CONTEXT_CHANGED`、`UNKNOWN_DOCUMENT` | 選擇預期頁面或重新開啟網址，閒置 handle 可能已過期。重新編輯前先檢查已儲存的資料 |
 | `CANCELLED` | 已在派送前取消。開始新工作前重新確認設計 |
 | `PLUGIN_PERMISSION_DENIED`、`SCRIPT_SYNTAX_ERROR` | 檢查權限或語法並讀回有無部分修改 |
+| `QUEUE_TIMEOUT`、`CANCELLED` | Gateway 在派送前取消了工作。再次提交前先核對目標。僅憑 Client 自行逾時無法判斷是否已派送 |
 | `BUSY`、`MEMORY_PRESSURE`、`WORKER_CAPACITY` | 降低並行數，釋放閒置的 handle，檢查尚未完成的儲存，避免強制關閉 |
 | `CHANGES_ROLLED_BACK` | 先前的修改可能已消失。若有 `details.notice`，核對受影響的 ID。警告也可能隨後續呼叫抵達 |
 | `EXECUTION_UNKNOWN`、`SAVE_UNCONFIRMED`、`RECOVERY_REQUIRED` | 不要重送。以 `read_document` 核對儲存版本。若有 `recovery`，重啟後仍會暫停編輯。須由管理者[在伺服器核對](linux.zh-TW.md)後才重新開啟 |

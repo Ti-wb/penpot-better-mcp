@@ -44,7 +44,7 @@ test('cancelling a queued create_file frees management access without stopping a
   }
 });
 
-function fixture(limit = 2, idleMs = 600_000) {
+function fixture(limit = 2, idleMs = 600_000, queueTimeoutMs?: number) {
   const live = new Set<string>(), adapters = new Map<string, DesignAdapter>();
   const counts = new Map<string, number>(), generations = new Map<string, number>(), executions: string[] = [];
   const events: Record<string, unknown>[] = [];
@@ -69,7 +69,7 @@ function fixture(limit = 2, idleMs = 600_000) {
       release: () => {}, close: async () => { assert(!busy, 'reclaimed active code'); resident = false; live.delete(file); },
     };
     adapters.set(file, adapter); return adapter;
-  }, base, idleMs, new Diagnostics(e => events.push(e)), limit);
+  }, base, idleMs, new Diagnostics(e => events.push(e)), limit, undefined, undefined, { queueTimeoutMs });
   return {gateway, live, adapters, counts, generations, executions, events, peak: () => peak};
 }
 
@@ -272,7 +272,8 @@ test('queued edits can be inspected and cancelled but dispatched scripts stay li
     assert.throws(()=>g.queued(a,id(1),true),{code:'ALREADY_DISPATCHED'});
     await assert.rejects(g.execute(a,'b','wait',{queueId:id(2)}),{code:'ALREADY_QUEUED'});
     assert.deepEqual(g.queued(a,id(2),true),{cancelled:true});
-    release.resolve();await first;await assert.rejects(second,{code:'CANCELLED'});
+    await Promise.race([assert.rejects(second,{code:'CANCELLED'}), nextTurn().then(() => assert.fail('not cancelled promptly'))]);
+    release.resolve();await first;
     assert.deepEqual(g.queued(a,id(2),false),{state:'absent',ahead:0});
     assert.equal(f.executions.length,1);
   }finally{release.resolve();await g.shutdown();}
@@ -401,4 +402,47 @@ test('deauthorizing a client closes only its handles after pending work drains',
     await clientContext.run('two',()=>g.execute(second,'edit'));
     assert.equal(f.counts.get(id(2)),1);
   }finally{await g.shutdown();}
+});
+
+test('deadlines unlink both file and browser waiters without dropping the owner or close', {timeout: 3000}, async () => {
+  const f = fixture(1, 600_000, 100), g = f.gateway, started = gate(), release = gate();
+  try {
+    const h = (await g.open(url(1))).documentHandle!;
+    const adapter = f.adapters.get(id(1))!;
+    adapter.execute = async () => { started.resolve(); await release.promise; return ok; };
+    const owner = g.execute(h, 'busy');
+    await started.promise;
+    const waits = [g.execute(h, 'late', 'wait', {queueId:id(2)}), g.open(url(2)), g.inspect(h)];
+    const timedOut = waits.map(p => assert.rejects(p, {code:'QUEUE_TIMEOUT'}));
+    const close = g.closeDocument(h);
+    await Promise.all(timedOut);
+    assert.deepEqual(g.queued(h, id(2), false), {state:'absent',ahead:0});
+    assert(!f.generations.has(id(2)));
+    assert(f.live.has(id(1)));
+    release.resolve();
+    await owner;
+    assert.equal((await close).closed, true);
+    assert(!f.generations.has(id(2)));
+    assert((await g.open(url(2))).documentHandle);
+  } finally { release.resolve(); await g.shutdown(); }
+});
+
+test('aborted queued work cannot let the next client overtake a running edit', async () => {
+  const f = fixture(), g = f.gateway, started = gate(), release = gate();
+  try {
+    const h = (await g.open(url(1))).documentHandle!;
+    const adapter = f.adapters.get(id(1))!, calls: string[] = [];
+    adapter.execute = async (_, code) => { calls.push(code); started.resolve(); await release.promise; return ok; };
+    const controller = new AbortController();
+    const owner = g.execute(h, 'first', 'wait', {signal:controller.signal});
+    await started.promise;
+    const next = g.openPage(h,id(8),controller.signal);
+    const tail = g.execute(h,'last');
+    controller.abort();
+    await assert.rejects(next, {code:'CANCELLED'});
+    assert.deepEqual(calls,['first']);
+    release.resolve();
+    await Promise.all([owner,tail]);
+    assert.deepEqual(calls,['first','last']);
+  } finally { release.resolve(); await g.shutdown(); }
 });
