@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMcpServer } from '../src/server.js';
@@ -101,6 +102,21 @@ function gateway(changes: ChangeStore, adapter: Partial<DesignAdapter> = {}, jou
     content: [{ type: 'text', text: JSON.stringify({ snapshotId: before.snapshotId }) }],
   }) }, journal);
 }
+
+test('open and apply can cancel while the previous file worker is closing', { timeout: 5000 }, async t => {
+  let release!: () => void;
+  const closing = new Promise<void>(resolve => { release = resolve; });
+  const g = gateway({ writeMode: 'auto', snapshot: unexpected, submit: unexpected }, { close: () => closing });
+  t.after(async () => { release(); await g.shutdown(); });
+  await g.read(link); // No handle remains, so the worker starts closing.
+  const caller = new AbortController();
+  const cancelled = Promise.all([
+    assert.rejects(g.open(link, caller.signal), { code: 'CANCELLED' }),
+    assert.rejects(g.apply!(input, caller.signal), { code: 'CANCELLED' }),
+  ]);
+  caller.abort();
+  await Promise.race([cancelled, nextTurn().then(() => assert.fail('cancellation waited for cleanup'))]);
+});
 
 test('queue admission, inspection and cancellation by URL stay scoped to the client before dispatch', async t => {
   let release!: () => void, start!: () => void;

@@ -80,7 +80,7 @@ export class Gateway implements GatewayApi {
         const fileId = target.fileId;
         return withTimeoutReply(reply => this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
           entry => entry.worker.applyBatch(target, batch, signal, () =>
-            [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources), reply)));
+            [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources), reply), signal));
       };
     }
     const create = reader?.createFile?.bind(reader);
@@ -125,16 +125,17 @@ export class Gateway implements GatewayApi {
     try { return await task(); }
     finally { this.pending--; if (!this.pending) { this.drained?.(); this.drained = undefined; } }
   }
-  private dispatch<T>(operation: Operation, getEntry: () => Entry, task: (entry: Entry) => Promise<T>): Promise<T> {
+  private dispatch<T>(operation: Operation, getEntry: () => Entry, task: (entry: Entry) => Promise<T>,
+    signal?: AbortSignal): Promise<T> {
     return this.admit(operation, async () => {
       let entry: Entry;
-      // An open waits for empty-worker disposal before reusing the file key.
+      // Only cancel the caller's wait. The previous worker must finish saving and closing.
       try {
         entry = getEntry();
         while (entry.disposing) {
           const closing = entry.disposing;
-          const wait = new QueueWait(this.queueTimeoutMs);
-          try { await wait.until(() => closing); } finally { wait.finish(); }
+          const wait = new QueueWait(this.queueTimeoutMs, signal);
+          try { await wait.until(() => closing); wait.check(); } finally { wait.finish(); }
           entry = getEntry();
         }
       }
@@ -203,7 +204,7 @@ export class Gateway implements GatewayApi {
     try { target = parseDocument(url, this.baseUrl); }
     catch (error) { return this.reject<Awaited<ReturnType<DocumentWorker['open']>>>('open_document', error); }
     return this.dispatch('open_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
-      entry => this.newHandle('open_document', () => entry.worker.open(target.url, signal)));
+      entry => this.newHandle('open_document', () => entry.worker.open(target.url, signal)), signal);
   }
   read(url: string, options: ReadOptions = {}) {
     let target;
