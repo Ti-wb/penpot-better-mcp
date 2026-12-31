@@ -13,6 +13,23 @@ import { GatewayError } from './errors.js';
 import { Diagnostics, type Operation } from './diagnostics.js';
 import type { WorkerScheduler } from './worker-pool.js';
 
+// Only the fixed batch script has this envelope. A normal execute_code result
+// is opaque, even if the caller also returns a property named conflict.
+function batchResponse(response: CallToolResult): {ids?: IdMap; conflict?: boolean; refusal?: string} {
+  const item = response.content.find(part => part.type === 'text');
+  if (item?.type !== 'text') return {};
+  let body;
+  try { body = JSON.parse(item.text); } catch { return {}; }
+  if (response.isError) {
+    if (body?.outcomeUnknown === false && ['BUSY','PLUGIN_UNAVAILABLE','DOCUMENT_CONTEXT_CHANGED'].includes(body.code))
+      return {refusal:body.code};
+    return {};
+  }
+  if (body?.result?.conflict) return {conflict:true};
+  const ids = body?.result?.ids;
+  return ids && typeof ids === 'object' && !Array.isArray(ids) ? {ids} : {};
+}
+
 /** A single file's serial execution and persistence boundary. */
 export class DocumentWorker {
   private readonly documents = new Map<string, DocumentTarget>();
@@ -275,16 +292,17 @@ export class DocumentWorker {
         ids = direct.tempIdToRealId;
       } else {
         this.queue.defer(this);
-        const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply),reply);
-        const item = result.content.find(part => part.type === 'text');
-        const body = item?.type === 'text' ? JSON.parse(item.text) : undefined;
-        if (result.isError && body?.outcomeUnknown === false &&
-            ['BUSY', 'PLUGIN_UNAVAILABLE', 'DOCUMENT_CONTEXT_CHANGED'].includes(body.code))
-          throw new GatewayError(body.code, 'The plugin could not start this batch. No changes ran.');
+        let body: ReturnType<typeof batchResponse> | undefined;
+        const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply), response => {
+          body = batchResponse(response);
+          return body.ids ? reply?.startConfirmation() : undefined;
+        });
+        body ??= batchResponse(result);
+        if (body.refusal) throw new GatewayError(body.refusal, 'The plugin could not start this batch. No changes ran.');
         if (result.isError || result._meta?.saveState !== 'confirmed') throw unconfirmed();
-        if (body?.result?.conflict) throw conflict();
-        ids = body?.result?.ids;
-        if (!ids || typeof ids !== 'object' || Array.isArray(ids)) throw unconfirmed();
+        if (body.conflict) throw conflict();
+        if (!body.ids) throw unconfirmed();
+        ids = body.ids;
       }
     } catch (error) {
       if (!(error instanceof GatewayError)) throw unconfirmed();
@@ -294,14 +312,15 @@ export class DocumentWorker {
       this.reader!.invalidate?.(page.fileId);
     }
     let after: Snapshot, shapeIds: string[];
+    const stop = reply?.startConfirmation();
     try {
-      after = reply ? await reply.confirming(() => store.snapshot(page)) : await store.snapshot(page);
+      after = await store.snapshot(page);
       shapeIds = verifyBatch(before, after, plan, ids);
       this.diagnostics.verified(true);
     } catch {
       this.diagnostics.verified(false);
       throw unconfirmed();
-    }
+    } finally { stop?.(); }
     await this.saved();
     return { snapshotId: after.snapshotId, revision: after.revn, tempIdToRealId: ids, shapeIds };
   }
@@ -338,7 +357,7 @@ export class DocumentWorker {
       try {
         checkCancelled(job);
         job.state='dispatched';
-        const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply),reply);
+        const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply),reply?.startConfirmation);
         if (save==='wait' && result.isError) await this.savePending();
         else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();
         return this.editorResult(result, !reply?.pending);

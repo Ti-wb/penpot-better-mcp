@@ -121,7 +121,7 @@ For authorized `penpotMgmt` mutations use `scope:"management"`. This waits for e
 | `DOCUMENT_CONTEXT_CHANGED`, `UNKNOWN_DOCUMENT` | Select the intended page or reopen its URL. Discard stale handles. Idle handles may expire. Check saved data before repeating edits |
 | `CANCELLED` | For an edit, this confirms cancellation before dispatch. An open or preview may already have started. Recheck the target before retrying |
 | `QUEUE_TIMEOUT` | The gateway's queue deadline expired before dispatch. If only the client timed out, check saved data before repeating an edit |
-| `SAVE_PENDING` | Already dispatched. Do not resend. Verification continues in the file queue. Use `read_document` to check the saved objects and recovery status. The early reply omits script output and temporary ID mappings |
+| `SAVE_PENDING` | Already dispatched. Do not resend. Verification continues in the file queue. Use `read_document` to check the saved objects and recovery status. The early reply omits script output and temporary ID mappings. If management is active and a read returns `BUSY`, wait and retry the read. Check all affected resources, including other files |
 | `READ_TIMEOUT` | Retry the read. A shared save check may have exhausted its budget. Do not infer that edits were saved |
 | `BROWSER_CLOSE_FAILED` | Wait for the previous browser to exit. Check saved data before repeating edits |
 | `PLUGIN_PERMISSION_DENIED`, `SCRIPT_SYNTAX_ERROR` | Check the permission or reported syntax and inspect for partial effects |

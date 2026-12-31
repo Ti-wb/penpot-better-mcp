@@ -72,6 +72,7 @@ PENPOT_LOGIN_PASSWORD_FILE=.state/penpot-password
 若輸入 RESUME 後原分頁仍無法確認儲存，按 Enter 可保留分頁與暫停狀態，等連線恢復再試。**輸入 DISCARD 可能遺失該檔案在受管分頁中尚未儲存的修改。** 只有在你已核對儲存版本，且確定能放棄這些修改時才使用。復原期間若儲存版本改變，需重新核對。
 
 - `PENPOT_PREVIEW_CONCURRENCY` 限制每批同時向官方外掛要求的 PNG 數量。預設 `auto` 以 Gateway 可用 CPU 數除以 `PENPOT_MAX_WORKERS`，無條件捨去後限制在 1 到 4。可在 `.env` 指定 1 到 4，再用 `./setup stop` 和 `./setup start` 套用。共用 Penpot 匯出服務若已繁忙，可先設為 `1`。提高數值對同步渲染的幫助有限。
+- `PENPOT_SAVE_REPLY_MS` 設定寫入驗證的回覆目標，含排隊時間，預設 55,000 毫秒，上限為 `PENPOT_TIMEOUT_MS`。執行中的外掛或後端呼叫仍可能超過目標。修改 `.env` 後執行 `./setup stop` 和 `./setup start` 套用。`SAVE_PENDING` 表示仍在驗證，回覆不含腳本結果或暫時 ID 對照。請勿重送，以 `read_document` 核對儲存內容，若有 `recovery` 則由管理者在伺服器核對。
 - 每個安裝目錄使用一個站點和帳號。連線預設名為 default。切換帳號後請為 `connect`、`codex`、`export` 和權限指令指定新的名稱。每個 Agent 建議獨立憑證，所有連線共用排程器。同檔跨頁依序執行，閒置十分鐘後自動釋放瀏覽器。記憶體較小可在私人 `.env` 設 `PENPOT_MAX_WORKERS=1`，再執行 `./setup stop` 和 `./setup start`。
 - 設計和帳號資料由 Penpot 管理。請保護整個 `.state` 和 `.env`，備份時包含 `.state/recovery`。請勿直接取代登入檔或刪除復原紀錄。重新啟動不會解除未確認的寫入。撤銷本機連線不會刪除 Penpot 金鑰。
 - 既有手動部署先確認站點版本，必要時保留舊版 `PENPOT_MCP_IMAGE`。等工作完成後執行 `./setup adopt`，確認保留原本的編輯權限後輸入 KEEP。精靈會備份設定並沿用原憑證。平常重跑不覆寫既有設定。更新此工具不會升級 Penpot 或資料庫。

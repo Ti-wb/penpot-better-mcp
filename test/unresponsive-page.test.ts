@@ -6,6 +6,7 @@ import { loadConfig } from '../src/config.js';
 import { GatewayError } from '../src/errors.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { Gateway } from '../src/gateway.js';
+import { rootId } from '../src/changes.js';
 import { Diagnostics } from '../src/diagnostics.js';
 import { clientContext } from '../src/access.js';
 
@@ -71,15 +72,29 @@ for (const success of [true, false]) test('a pending save keeps the FIFO through
     return ok;
   };
   adapter.prepareExecution = async () => {};
-  Object.assign(adapter['client']!, {callTool:async()=>{calls++; t.mock.timers.tick(52_000); return ok;}});
+  // The same return value has no special meaning in user code.
+  Object.assign(adapter['client']!, {callTool:async()=>{
+    calls++;
+    t.mock.timers.tick(52_000);
+    return {content:[{type:'text',text:'{"result":{"conflict":true}}'}]};
+  }});
   const gateway = new Gateway(()=>adapter,base,600_000,new Diagnostics(event=>events.push(event)),1,
-    {clear(){},read:async()=>{reads++; return ok;}},undefined,{queueTimeoutMs:55_000});
+    {clear(){},read:async()=>{reads++; return ok;}},undefined,
+    success ? {saveReplyMs:57_000} : {queueTimeoutMs:57_000,saveReplyMs:65_000});
   const {documentHandle} = await gateway.open(url);
+  let unblock!: () => void;
+  adapter.open = () => new Promise(resolve=>{unblock=()=>resolve(ok);});
+  const earlier = gateway.inspect(documentHandle!);
   const abort = new AbortController();
   const queueId = '4d3e0710-c784-4116-833e-61e8d64f4444';
   let replied = false;
   const write = assert.rejects(gateway.execute(documentHandle!,'edit','wait',{signal:abort.signal,queueId}),
     {code:'SAVE_PENDING',outcomeUnknown:true}).then(()=>{replied = true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,0);
+  t.mock.timers.tick(2000);
+  unblock();
+  await earlier;
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls,1);
   t.mock.timers.tick(2999);
@@ -102,7 +117,35 @@ for (const success of [true, false]) test('a pending save keeps the FIFO through
   assert.equal(events.filter(e=>e.event==='save_pending').length,1);
   assert.equal(events.find(e=>e.event==='request' && e.operation==='execute_code')?.outcome,success ? 'ok' : 'error');
   if (!success) await adapter.close(true);
-  await settle(t,gateway.shutdown(),50);
+  assert.deepEqual(await settle(t,gateway.shutdown(),50),{value:undefined});
+});
+
+test('a known batch conflict survives a legacy save check that exceeds the reply budget',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  t.mock.method(performance,'now',()=>Date.now());
+  const pageId='33333333-3333-4333-8333-333333333333', id='44444444-4444-4444-8444-444444444444';
+  const adapter = adapterWith({pending:false,needsSaveCheck:false,page:{url:()=>url+'&page-id='+pageId,
+    isClosed:()=>false,evaluate:async()=>({saved:true,buffered:false})}});
+  adapter.prepareExecution = async target => {
+    Object.assign(adapter['editor']!,{target,file:adapter['binding'](target).file});
+  };
+  Object.assign(adapter['client']!,{callTool:async()=>{
+    t.mock.timers.tick(400);
+    return {content:[{type:'text',text:'{"result":{"conflict":true}}'}]};
+  }});
+  const gateway = new Gateway(()=>adapter,base,600_000,undefined,1,{
+    clear(){},read:async()=>ok,changes:{writeMode:'browser',submit:async()=>assert.fail(),
+      snapshot:async()=>({fileId,pageId,snapshotId:'a'.repeat(64),revn:1,vern:0,version:67,objects:{
+        [rootId]:{id:rootId,type:'frame',shapes:[id]},[id]:{id,type:'rect',parentId:rootId,frameId:rootId},
+      }})},
+  },undefined,{saveReplyMs:1000});
+  const result = await settle(t,gateway.apply!({url,operations:[{type:'rename',id,name:'Locked'}]}),50);
+  assert(result.error instanceof GatewayError);
+  assert.equal(result.error.code,'WRITE_CONFLICT');
+  assert.equal(result.error.outcomeUnknown,false);
+  assert.equal(Date.now(),1150);
+  assert.equal((await gateway.pendingReviews()).count,0);
+  await gateway.shutdown();
 });
 
 test('a frozen page reports an unconfirmed save instead of waiting forever', async t => {

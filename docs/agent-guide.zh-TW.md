@@ -121,7 +121,7 @@
 | `DOCUMENT_CONTEXT_CHANGED`、`UNKNOWN_DOCUMENT` | 選擇預期頁面或重新開啟網址，閒置 handle 可能已過期。重新編輯前先檢查已儲存的資料 |
 | `CANCELLED` | 編輯收到此回應，表示已在派送前取消。開檔或預覽則可能已經開始。重試前先核對目標 |
 | `QUEUE_TIMEOUT` | 請求在 Gateway 排隊時逾時，尚未派送。若只有用戶端逾時，請先核對已儲存的資料再決定是否重送編輯 |
-| `SAVE_PENDING` | 已派送，請勿重送。同檔佇列仍在驗證，請用 `read_document` 核對儲存物件與復原狀態。提早回覆不含腳本結果與暫時 ID 對照 |
+| `SAVE_PENDING` | 已派送，請勿重送。同檔佇列仍在驗證，請用 `read_document` 核對儲存物件與復原狀態。提早回覆不含腳本結果與暫時 ID 對照。管理操作期間若讀取收到 `BUSY`，請稍後重讀，並核對所有受影響資源，包含其他檔案 |
 | `READ_TIMEOUT` | 重新讀取。跨編輯器共用的儲存檢查時間可能已用完，請勿據此認定修改已儲存 |
 | `BROWSER_CLOSE_FAILED` | 等待舊瀏覽器退出。重送任何編輯前先檢查已儲存的資料 |
 | `PLUGIN_PERMISSION_DENIED`、`SCRIPT_SYNTAX_ERROR` | 檢查權限或語法並讀回有無部分修改 |

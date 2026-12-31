@@ -117,11 +117,12 @@ test('a pending direct batch retains the write intent until saved readback verif
   t.mock.timers.enable({apis:['setTimeout','Date']});
   t.mock.method(performance,'now',()=>Date.now());
   let submitted = 0, release!: () => void;
+  const journal = new RecoveryJournal(site);
   const gate = new Promise<void>(resolve=>{release=resolve;});
   const g = gateway({writeMode:'auto',submit:async()=>{submitted++;},snapshot:async()=>{
     if (submitted) await gate;
     return before; // The backend accepted the call but the saved rename is missing.
-  }});
+  }},{},journal);
   const queueId = randomUUID();
   const write = assert.rejects(g.apply!({...input,queueId}),{code:'SAVE_PENDING',outcomeUnknown:true});
   await nextTurn();
@@ -129,7 +130,12 @@ test('a pending direct batch retains the write intent until saved readback verif
   t.mock.timers.tick(55_000);
   await write;
   assert.deepEqual(g.queuedByUrl(link,queueId,false),{state:'dispatched',ahead:0});
-  const shutdown = g.shutdown();
+  assert.equal((await journal.pending()).count,0);
+  await assert.rejects(journal.assertManagementReady(),{code:'RECOVERY_REQUIRED'});
+  let closed = false;
+  const shutdown = g.shutdown().then(()=>{closed=true;});
+  await nextTurn();
+  assert(!closed);
   release();
   await shutdown;
   assert.equal((await g.pendingReviews()).count,1);

@@ -1,11 +1,12 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { GatewayError } from './errors.js';
 import type { DocumentTarget } from './document.js';
-import type { WriteReply } from './file-queue.js';
 
 /** Report an unknown outcome before bounded rescue. The execution promise
  * still owns its slot, admission and FIFO until the editor has retired. */
 export type OnTimeout = (error: GatewayError) => Promise<void>;
+/** Observe an accepted result and optionally time its save check. */
+export type OnConfirm = (result: CallToolResult) => (() => void) | undefined;
 export interface PreviewOptions { scale: 1 | 0.5 | 0.25; startedAt: number; }
 export type SaveMode = 'wait' | 'deferred';
 export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; }
@@ -26,7 +27,7 @@ export interface DesignAdapter {
   open(target: DocumentTarget): Promise<CallToolResult>;
   openPage(source: DocumentTarget, target: DocumentTarget): Promise<CallToolResult>;
   prepareExecution?(target: DocumentTarget): Promise<void>;
-  execute(target: DocumentTarget, code: string, save?: SaveMode, onTimeout?: OnTimeout, reply?: WriteReply): Promise<CallToolResult>;
+  execute(target: DocumentTarget, code: string, save?: SaveMode, onTimeout?: OnTimeout, onConfirm?: OnConfirm): Promise<CallToolResult>;
   flush(target: DocumentTarget): Promise<CallToolResult>;
   /** Confirm active work without activating another target; retire a lost worker. */
   flushPending(limitMs?: number): Promise<void>;

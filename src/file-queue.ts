@@ -12,16 +12,15 @@ export class WriteReply {
   pending = false;
   constructor(private readonly deadline: number, readonly send: (error: GatewayError) => void) {}
 
-  async confirming<T>(task: () => Promise<T>): Promise<T> {
-    if (this.pending) return task();
+  readonly startConfirmation = () => {
+    if (this.pending) return;
     const timer = setTimeout(() => {
       this.pending = true;
       this.send(new GatewayError('SAVE_PENDING',
-        'The write was dispatched. Save verification continues. Do not resend. Use read_document to check the saved data and any recovery notice.', true));
+        'The write was dispatched. Save verification continues. Do not resend. Check affected resources and recovery via read_document. If management is busy, retry only the read.', true));
     }, Math.max(1, Math.ceil(this.deadline - performance.now())));
-    try { return await task(); }
-    finally { clearTimeout(timer); }
-  }
+    return () => clearTimeout(timer);
+  };
 }
 
 export class QueueWait {
