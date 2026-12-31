@@ -8,6 +8,7 @@ import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { Gateway } from '../src/gateway.js';
 import { rootId } from '../src/changes.js';
 import { Diagnostics } from '../src/diagnostics.js';
+import { DocumentWorker } from '../src/document-worker.js';
 import { clientContext } from '../src/access.js';
 
 const base = 'https://penpot.example.com';
@@ -54,6 +55,21 @@ test('a crashed page cannot hold a finished call in console cleanup', async t =>
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const adapter = adapterWith({page: {isClosed: () => false}, devtools: {send: never}});
   assert.deepEqual((await settle(t, adapter.documentation('high_level_overview', {}))).value, ok);
+});
+
+test('live export timing excludes Chromium console cleanup',async t=>{
+  let now = 0;
+  t.mock.method(performance,'now',()=>now);
+  const events: Record<string,unknown>[] = [];
+  const diagnostics = new Diagnostics(event=>events.push(event));
+  const adapter = adapterWith({pending:false,needsSaveCheck:false,page:{isClosed:()=>false},
+    devtools:{send:async()=>{now+=4800;}}},diagnostics);
+  adapter.prepareExecution = async()=>{};
+  Object.assign(adapter['client']!,{callTool:async()=>{now+=30;return ok;}});
+  const target = {url,fileId,pageId:'33333333-3333-4333-8333-333333333333'};
+  await diagnostics.run('preview_boards',0,0,()=>adapter.preview(target,[fileId],new AbortController().signal,{scale:1,startedAt:0}));
+  const request = events.find(e=>e.event==='request')!;
+  assert.deepEqual([request.renderMs,request.cleanupMs,request.upstreamMs,request.totalMs],[30,4800,0,4830]);
 });
 
 for (const success of [true, false]) test('a pending save keeps the FIFO through late ' + (success ? 'success' : 'failure'), async t => {
@@ -408,17 +424,25 @@ test('a stalled context does not prevent saved or forced browser and client clea
 
 test('a browser still connected after cleanup timeout remains owned until close succeeds', async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']});
+  t.mock.method(performance,'now',()=>Date.now()+30_000);
   for (const disconnected of [false,true]) {
-    const adapter = adapterWith({nativeSave:true,stalled:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
+    const events: Record<string,unknown>[] = [];
+    const diagnostics = new Diagnostics(event=>events.push(event));
+    const adapter = adapterWith({openedAt:Date.now(),nativeSave:true,stalled:true,pending:false,
+      needsSaveCheck:false,page:{isClosed:()=>false}},diagnostics);
+    const worker = new DocumentWorker(adapter,base,600_000,diagnostics);
     Object.assign(adapter,{browser:{isConnected:()=>true,close:never}});
-    const {error} = await settle(t,adapter.close());
+    const {error} = await settle(t,diagnostics.run('worker_eviction',performance.now(),0,()=>worker.retire()));
     assert(error instanceof GatewayError && error.code === 'BROWSER_CLOSE_FAILED');
     assert(adapter.hasResources);
     const retry = t.mock.fn(async () => {});
     Object.assign(adapter['browser']!,{isConnected:()=>!disconnected,close:retry});
-    await adapter.close();
+    await diagnostics.run('execute_code',performance.now(),0,()=>worker.retire());
     assert.equal(retry.mock.callCount(),disconnected ? 0 : 1);
     assert(!adapter.hasResources);
+    assert.deepEqual(events.filter(e=>e.event!=='request').map(e=>[e.event,e.reason,e.ageMs]),[
+      ['browser_closed','slow_start',40_000],['editor_recycled','slow_start',40_000],
+    ]);
   }
 });
 

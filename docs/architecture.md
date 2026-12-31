@@ -67,7 +67,7 @@ Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in 
 
 | `event=request` field | Meaning |
 |---|---|
-| `requestId`, `workerId` | Random IDs for correlating operations |
+| `requestId`, `workerId` | Random IDs for correlating operations. When a request drains a different editor, its lifecycle events identify that editor’s worker under the same request |
 | `operation`, `outcome`, `errorCode` | Operation, result, and safe error category without raw exceptions |
 | `route`, `reason`, `dryRun`, `verified` | Batch route, selection reason and preview flag. `verified` appears only when post-write readback was attempted |
 | `queueMs`, `queuedAhead` | Same-file queue wait and pending work on arrival |
@@ -78,12 +78,12 @@ Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in 
 | `previewSource`, `scale`, `requestedBoards`, `returnedBoards`, `failedBoards` | Preview output source (`live`, `snapshot`, `none`), scale and counts after access and snapshot revalidation. An interrupted batch returns zero images |
 | `pngBytes`, `imageBytes` | Total and per-image PNG bytes in response order before base64 encoding |
 | `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | Direct HTTP and decoding time including backoff, attempts including [read retries](browserless-reads.md#temporary-outages), completed body bytes and validated 304 hits. Separate Playwright sign-in checks are excluded from the attempt count |
-| `saveMs`, `cleanupMs` | Save confirmation and resource cleanup, without double-counting cleanup |
+| `saveMs`, `cleanupMs` | Save confirmation and cleanup. Cleanup includes Chromium console release after a response and is excluded from RPC timing |
 | `totalMs` | Includes queue time. Excludes frontend HTTP transport and agent thinking |
 | `responseContentBytes` | UTF-8 size of content text or base64 before transport framing |
 | `connectionProbeRetries` | Read-only connection probe retries |
 
-Phases do not double-count time. `BUSY` is logged before queue admission. HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation. `ageMs` measures time since the editor page was created at readiness, stalls, loss, recycling and browser closure. Closure `reason` identifies reclamation, slow startup, loss, forced shutdown, explicit close or restart. Age does not trigger a reload.
+Phases do not double-count time. `BUSY` is logged before queue admission. HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation. `ageMs` measures time since the editor page was created at readiness, stalls, loss, recycling and browser closure. Closure `reason` identifies reclamation, slow startup, loss, forced shutdown, explicit close or restart. Retries preserve the original closure reason and editor creation time. Age does not trigger a reload.
 
 For guarded Plugin scripts that return JSON, `waitMs` estimates the time from dispatch to script entry, including transport and layout. `scriptMs` measures the script itself. When either reaches 29.5 seconds, diagnostics report `editor_stalled` for a delayed start or `slow_script` for a long script. Only a delayed start schedules a reload. Binary responses stay on the native image path. Once saving is confirmed and the browser has closed, the worker records `editor_recycled` with reason `slow_start`, including when idle or capacity reclamation ran first. Saved reads never trigger a reload.
 

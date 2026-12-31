@@ -67,7 +67,7 @@ flowchart LR
 
 | `event=request` 欄位 | 意義 |
 |---|---|
-| `requestId`, `workerId` | 隨機關聯 ID，不是文件 ID |
+| `requestId`, `workerId` | 隨機關聯 ID。代為等待另一個編輯器儲存時，生命週期事件沿用同一請求 ID，並標記實際負責的 worker |
 | `operation`, `outcome`, `errorCode` | 操作、結果與安全錯誤類別，不記錄原始例外 |
 | `route`, `reason`, `dryRun`, `verified` | 批次選路及原因、是否預覽。僅在進入寫入後讀回步驟時提供 `verified` |
 | `queueMs`, `queuedAhead` | 同檔佇列等待時間與抵達時待完成數量 |
@@ -78,12 +78,12 @@ flowchart LR
 | `previewSource`、`scale`、`requestedBoards`、`returnedBoards`、`failedBoards` | 圖片來源（`live`、`snapshot`、`none`）、比例及通過權限與版本重驗後的張數。整批中斷時回傳張數為零 |
 | `pngBytes`、`imageBytes` | Base64 編碼前的 PNG 總位元組數和依回傳順序排列的每張大小 |
 | `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | 後端 HTTP 與解碼時間（含等待）、直接請求次數（含[重試](browserless-reads.zh-TW.md#連線暫時失敗)，不含 Playwright 登入檢查）、完整下載的本文大小與驗證成功的 304 次數 |
-| `saveMs`, `cleanupMs` | 儲存確認與資源清理，不重複計算清理時間 |
+| `saveMs`, `cleanupMs` | 儲存確認與資源清理。收到回覆後釋放 Chromium 主控台資料的時間計入清理，從 RPC 計時扣除 |
 | `totalMs` | 包含排隊，不含前端 HTTP 傳輸或 Agent 思考時間 |
 | `responseContentBytes` | content 文字／base64 的 UTF-8 大小，不是完整傳輸大小 |
 | `connectionProbeRetries` | 唯讀連線探測次數，不是寫入重試 |
 
-各階段不重複計時。`BUSY` 在進佇列前記錄。HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分。編輯器就緒、停滯、遺失、回收或關閉瀏覽器時，`ageMs` 表示自分頁建立經過的毫秒數。關閉時的 `reason` 區分回收、慢啟動、遺失、強制關閉、主動關閉及重啟。存活時間不會觸發重載。
+各階段不重複計時。`BUSY` 在進佇列前記錄。HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分。編輯器就緒、停滯、遺失、回收或關閉瀏覽器時，`ageMs` 表示自分頁建立經過的毫秒數。關閉時的 `reason` 區分回收、慢啟動、遺失、強制關閉、主動關閉及重啟。重試關閉時保留原始原因與分頁建立時間。存活時間不會觸發重載。
 
 針對回傳 JSON 且有工作區檢查的外掛腳本，`waitMs` 估算派送到腳本開始前的時間，包含傳輸與排版。`scriptMs` 計算腳本本身的執行時間。任一項達 29.5 秒就會記錄診斷事件。開始前等待過長會記為 `editor_stalled`，只有腳本本身耗時則記為 `slow_script`。僅前者安排重建。二進位圖片維持原生回傳方式。確認儲存並關閉舊瀏覽器後，會記錄 `editor_recycled` 與原因 `slow_start`，包含閒置或容量回收先發生的情況。讀取已儲存資料不會觸發重建。
 

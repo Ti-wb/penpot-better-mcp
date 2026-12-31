@@ -13,7 +13,7 @@ import type { Config } from './config.js';
 import { parseDocument, targetPage, type DocumentTarget } from './document.js';
 import type { DesignAdapter, ExportOptions, OnConfirm, OnInvalidate, OnTimeout, PreviewOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
-import { Diagnostics } from './diagnostics.js';
+import { Diagnostics, type BrowserClosure } from './diagnostics.js';
 import { lostTask, normalizeUpstreamResult, persistenceError } from './upstream-result.js';
 
 interface FileState { epoch: number; handles: number; }
@@ -102,6 +102,7 @@ async function within<T>(ms: number, task: Promise<T>): Promise<T> {
 
 export class HeadlessAdapter implements DesignAdapter {
   private browser?: Browser;
+  private closing?: BrowserClosure;
   private invalidate?: OnInvalidate;
   onInvalidate(invalidate: OnInvalidate) { this.invalidate=invalidate; }
   private context?: BrowserContext;
@@ -165,7 +166,7 @@ export class HeadlessAdapter implements DesignAdapter {
   }
 
   private markLost(editor: Editor) {
-    if (!editor.lost && (this.editor === editor || editor.pending)) this.diagnostics.lifecycle('editor_lost', false, undefined, editor.openedAt);
+    if (!editor.lost && (this.editor === editor || editor.pending)) this.diagnostics.lifecycle('editor_lost', {openedAt:editor.openedAt});
     if (editor.pending) {
       // All handles for this file share an epoch. Reopening with a new handle
       // permits readback; no old handle can silently acknowledge lost writes.
@@ -230,7 +231,8 @@ export class HeadlessAdapter implements DesignAdapter {
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
       const devtools = this.editor?.devtools;
-      if (devtools) await within(remaining(5000), devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
+      if (devtools) await this.diagnostics.span('cleanupMs', () =>
+        within(remaining(5000), devtools.send('Runtime.discardConsoleEntries')).catch(() => {}));
     }
     catch {
       // This fixed no-op can only wait for an earlier save. Keep its tab
@@ -417,7 +419,7 @@ export class HeadlessAdapter implements DesignAdapter {
       if (await login.isVisible()) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session expired. Run ./setup login or renew the manual login.');
       await this.connectPlugin(editor);
       editor.ready = true;
-      this.diagnostics.lifecycle('editor_ready', false, undefined, editor.openedAt);
+      this.diagnostics.lifecycle('editor_ready', {openedAt:editor.openedAt});
     } catch (error) {
       // A failed editor initialization has dispatched no user code. Roll it
       // back immediately; an unloaded page cannot supply a saved indicator.
@@ -705,7 +707,7 @@ return gatewayValue;` }, options);
     let {result} = decoded;
     if (timing && this.editor?.ready && !this.editor.lost && !result.isError) {
       const stalled = timing.waitMs >= slowStartMs;
-      this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', false, timing, this.editor.openedAt);
+      this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', {...timing, openedAt:this.editor.openedAt});
       if (stalled) {
         this.editor.stalled = true;
         result = {...result, _meta:{...result._meta, editorStalled:true}};
@@ -878,7 +880,9 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
       }
     }
     const editor = this.editor;
-    const reason = editor?.lost ? 'lost' : editor?.stalled ? 'slow_start' : undefined;
+    // A timed-out browser still owns its slot. Retain only the original
+    // closure metadata across retries, never the page or its responses.
+    if (this.browser) this.closing ??= this.diagnostics.browserClosure(force, editor);
     if (editor && force) this.markLost(editor);
     if (editor) this.invalidate?.(editor.target.fileId,'retire');
     this.editor = undefined;
@@ -900,7 +904,8 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     if (client) await finish(client.close());
     if (browser && (await closed || !browser.isConnected())) {
       this.browser = undefined;
-      this.diagnostics.lifecycle('browser_closed', force, reason && {reason}, editor?.openedAt);
+      this.diagnostics.lifecycle('browser_closed', this.closing);
+      this.closing = undefined;
     }
     if (saveError) throw saveError;
     if (this.browser) throw new GatewayError('BROWSER_CLOSE_FAILED', 'The previous browser is still closing. Wait before retrying.');

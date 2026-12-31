@@ -488,15 +488,17 @@ test('management preserves the dispatched outcome and expires all handles when a
 
 test('credential boundaries protect handles and queue cancellation, not concurrent writes to one file', {timeout:5000}, async()=>{
   const log:string[]=[],started=gate(),release=gate();
+  const events: Record<string,unknown>[] = [];
+  const diagnostics = new Diagnostics(event=>events.push(event));
   const asA=<T>(fn:()=>T)=>clientContext.run('a',fn);
   const asB=<T>(fn:()=>T)=>clientContext.run('b',fn);
   const g=new Gateway(()=>{
     const name=currentClient();
     return {hasResources:true,open:async()=>ok,openPage:async()=>ok,flush:async()=>ok,
       exportShape:async()=>ok,release(){},close:async()=>{},documentation:async()=>ok,
-      flushPending:async()=>{log.push(name+'-flush');},
+      flushPending:async()=>{log.push(name+'-flush');diagnostics.lifecycle('slow_script');},
       execute:async(_,code)=>{log.push(name+'-'+code);if(code==='first'){started.resolve();await release.promise;}return ok;}};
-  },base);
+  },base,600_000,diagnostics);
   try{
     const a=(await asA(()=>g.open(url(1)))).documentHandle!,b=(await asB(()=>g.open(url(1)))).documentHandle!;
     await assert.rejects(asA(()=>g.execute(b,'foreign')),{code:'UNKNOWN_DOCUMENT'});
@@ -510,6 +512,11 @@ test('credential boundaries protect handles and queue cancellation, not concurre
     assert.deepEqual(log,['a-first']);
     release.resolve();await Promise.all([first,second,management]);
     assert.deepEqual(log,['a-first','a-flush','b-second','a-flush','b-flush','a-mgmt']);
+    const [writer,reader] = events.filter(e=>e.event==='request' && e.operation==='execute_code' && e.outcome==='ok');
+    const drain = events.find(e=>e.event==='slow_script')!;
+    assert.notEqual(writer.workerId,reader.workerId);
+    assert.equal(drain.workerId,writer.workerId);
+    assert.equal(drain.requestId,reader.requestId);
     await assert.rejects(asB(()=>g.inspect(b)),{code:'UNKNOWN_DOCUMENT'});
   }finally{release.resolve();await g.shutdown();}
 });

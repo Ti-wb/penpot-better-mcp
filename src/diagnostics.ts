@@ -29,12 +29,12 @@ interface Scope {
   preview?: PreviewStats;
 }
 
-function closeReason(forced: boolean, operation?: Operation) {
-  if (forced) return 'forced';
-  if (operation === 'idle_reclaim' || operation === 'worker_eviction' ||
-      operation === 'close_document' || operation === 'shutdown') return operation;
-  return 'restart';
+export interface BrowserClosure {
+  forced: boolean;
+  reason: 'lost' | 'slow_start' | 'forced' | 'idle_reclaim' | 'worker_eviction' | 'close_document' | 'shutdown' | 'restart';
+  openedAt?: number;
 }
+type LifecycleDetails = Partial<BrowserClosure> & { waitMs?: number; scriptMs?: number };
 
 function toolResult(value: unknown): { isError?: unknown; content?: unknown } | undefined {
   if (!value || typeof value !== 'object') return;
@@ -99,6 +99,13 @@ export class Diagnostics {
   busy(operation: Operation, queuedAhead: number) {
     this.emit({ event: 'request', requestId: randomUUID(), operation, outcome: 'rejected', errorCode: 'BUSY', queuedAhead, queueMs: 0, totalMs: 0 });
   }
+  // A request can first drain another credential's editor in the same file.
+  // Keep the request and its phase accounting, but identify the actual worker.
+  forWorker<T>(workerId: string, task: () => Promise<T>): Promise<T> {
+    const scope = this.sink ? this.context.getStore() : undefined;
+    if (!scope?.live.value || scope.workerId === workerId) return task();
+    return this.context.run({...scope, workerId}, task);
+  }
   async span<T>(phase: Phase, task: () => Promise<T>): Promise<T> {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (!scope?.live.value) return task();
@@ -119,13 +126,25 @@ export class Diagnostics {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (scope?.live.value) scope.timing[name]++;
   }
-  lifecycle(event: Lifecycle, forced = false, details?: { waitMs: number; scriptMs: number } | { reason: 'slow_start' | 'lost' }, openedAt?: number) {
+  browserClosure(forced: boolean, editor?: {openedAt:number; lost:boolean; stalled?:boolean}): BrowserClosure | undefined {
     if (!this.sink) return;
     const scope = this.context.getStore();
     const operation = scope?.live.value ? scope.operation : undefined;
-    const reason = event === 'browser_closed' && !details ? closeReason(forced, operation) : undefined;
-    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}),
-      forced, ...(reason && {reason}), ...details, ...(openedAt !== undefined && {ageMs:Math.max(0,Math.round(performance.now()-openedAt))}),
+    let reason: BrowserClosure['reason'] = 'restart';
+    if (editor?.lost) reason = 'lost';
+    else if (editor?.stalled) reason = 'slow_start';
+    else if (forced) reason = 'forced';
+    else if (operation === 'idle_reclaim' || operation === 'worker_eviction' ||
+             operation === 'close_document' || operation === 'shutdown') reason = operation;
+    return {forced, reason, openedAt:editor?.openedAt};
+  }
+  lifecycle(event: Lifecycle, details?: LifecycleDetails) {
+    if (!this.sink) return;
+    const scope = this.context.getStore();
+    const {forced=false, openedAt, reason, waitMs, scriptMs} = details ?? {};
+    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation:scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}),
+      forced, ...(reason && {reason}), ...(waitMs !== undefined && {waitMs,scriptMs}),
+      ...(openedAt !== undefined && {ageMs:Math.max(0,Math.round(performance.now()-openedAt))}),
       nodeRssBytes: process.memoryUsage().rss });
   }
 }

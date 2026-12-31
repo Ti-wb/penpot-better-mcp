@@ -37,7 +37,7 @@ export class DocumentWorker {
   private pending = 0;
   private idle?: NodeJS.Timeout;
   private stopping = false;
-  private recycle: 'none' | 'pending' | 'reset' = 'none';
+  private recycle?: {state:'pending' | 'reset'; openedAt?:number};
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
     private readonly recovery?: {journal:RecoveryJournal;fileId:string},
@@ -81,29 +81,32 @@ export class DocumentWorker {
     } finally {
       // A later page loss or saved read can clear the adapter before the
       // next activation. Keep the reason even across failed operations.
-      if (this.adapter.stalled) this.recycle = 'pending';
+      this.rememberStall();
     }
+  }
+  private rememberStall() {
+    if (this.adapter.stalled && this.recycle?.state !== 'pending')
+      this.recycle = {state:'pending',openedAt:this.adapter.editorOpenedAt};
   }
   private async saved() {
     if (this.recovery) await this.recovery.journal.confirmed(this.recovery.fileId,this);
     this.queue.saved(this);
   }
   async retire() {
-    const openedAt = this.adapter.editorOpenedAt;
     // Eviction and idle reclamation can win the race with the next editor
     // operation. Remember the reason even if cleanup has to be retried.
-    if (this.adapter.stalled) this.recycle = 'pending';
+    this.rememberStall();
     this.clearPreview();
     await this.protect(async()=>{ await this.adapter.close(); await this.saved(); });
-    if (this.recycle === 'pending') {
-      this.recycle = 'reset';
-      this.diagnostics.lifecycle('editor_recycled', false, {reason:'slow_start'}, openedAt);
+    if (this.recycle?.state === 'pending') {
+      this.diagnostics.lifecycle('editor_recycled', {reason:'slow_start', openedAt:this.recycle.openedAt});
+      this.recycle.state = 'reset';
     }
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
 
   private get needsRetirement() {
-    return this.recycle === 'pending' || this.adapter.retirementPending || this.adapter.stalled;
+    return this.recycle?.state === 'pending' || this.adapter.retirementPending || this.adapter.stalled;
   }
   // Keep the slot busy through retirement, then check memory before activation.
   private async prepareRestart(wait?: QueueWait) {
@@ -116,9 +119,9 @@ export class DocumentWorker {
   // the final RPC. Only an execute_code result consumes the reset notice.
   private editorResult(result: CallToolResult, execution = false): CallToolResult {
     const stalled = this.adapter.stalled;
-    const reset = execution && this.recycle === 'reset';
+    const reset = execution && this.recycle?.state === 'reset';
     if (!stalled && !reset) return result;
-    if (reset) this.recycle = 'none';
+    if (reset) this.recycle = undefined;
     return {...result, _meta:{...result._meta, ...(stalled && {editorStalled:true}), ...(reset && {pluginStorageReset:true})}};
   }
 
@@ -131,8 +134,9 @@ export class DocumentWorker {
     await this.protect(async()=>{ await this.adapter.flushPending(remaining); await this.saved(); });
   }
   async drainEditor(readDeadline?: number) {
-    if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending(readDeadline));
-    else await this.savePending(readDeadline);
+    const scheduler = this.scheduler;
+    const save = () => this.savePending(readDeadline);
+    return scheduler ? this.diagnostics.forWorker(scheduler.id, () => scheduler.run('read_document',save)) : save();
   }
 
   private async prepareFile(operation: Operation, flush: boolean) {
