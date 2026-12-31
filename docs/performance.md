@@ -6,6 +6,28 @@ The first README chart and table compare two routes through Better MCP (reads on
 
 ## Batch PNG previews
 
+### Experimental local redraw on 2.20.0
+
+**Test only. The shipped `preview_boards` path is unchanged.** The [experiment](../test/skia/benchmark.mjs) uses stock Penpot, WASM and Plugin builds. It temporarily intercepts WebGL2 calls on the editor canvas during export. Skia can composite an entire board after drawing a small object on a transparent 1024 × 1024 scratch surface. After checking the shaders, projection, vertices, indices, texture and blend state, the experiment scissors specific composites and clears to the object bounds plus two pixels. It also skips redundant clears of known transparent surfaces. All 40 images are rendered afresh at 1× on every call.
+
+We used two independently created files on six vCPUs with Chromium 153 and SwiftShader. Each had 969 objects across 40 mobile boards (390 × 844), including images, Chinese and English text and transparency. We rotated the order of the five configurations over five rounds per file. Timings run from the HTTP MCP request with the editors open through receipt of all PNGs, including both permission and version checks. Each editor used export concurrency 3.
+
+| Configuration | Median · ms | Slowest · ms | Under 1 s |
+|---|---:|---:|---:|
+| 1 editor, native | 2,293.5 | 2,330 | 0/10 |
+| 3 editors, native | 1,575 | 1,646 | 0/10 |
+| 1 editor, local redraw | 1,375 | 1,434 | 0/10 |
+| 2 editors, local redraw | 1,006.5 | 1,022 | 4/10 |
+| 3 editors, local redraw | 840.5 | 861 | 10/10 |
+
+With three editors and local redraw, the initial batches took 925 and 952 ms. Eight calls immediately after edits to three boards took 829–976 ms. Adding rotation, shadows, blending, blur, gradients, clipping, dashed strokes and nested boards brought the range to 1,318–1,460 ms over six calls. In 79 validated batches all 3,160 PNGs, including 2,080 with local redraw, had the expected order and dimensions and matched individual official `export_shape` calls by SHA-256. The deliberately stale controls below are separate.
+
+Opening each additional editor took 6.26–6.44 s. After the initial batch at each editor count, PSS measured 1,413–1,421 MiB for one editor, 2,497–2,500 MiB for two and 3,514–3,525 MiB for three. It reached 3,879–3,897 MiB after the effects tests. These are checkpoints for Node and Chromium only. Peak memory may be higher.
+
+When we delayed collaboration events, both saved-version checks passed while a replica returned an old PNG. Checking each replica’s `revn` before and after export withheld the entire batch in both trials. In the second trial we kept the replica behind and retried with the native primary editor. Rejection and retry together took 2,927 ms. This only tests one type of lag. Matching revisions cannot establish font or image readiness. Shader and buffer layouts are internal details. Other browsers, GPUs, dimensions and Penpot versions require separate validation.
+
+Follow the [local fixture instructions](testing.md#isolated-penpot-2200), set `PENPOT_MCP_ROUTING=paired` and run `npm run test:preview-skia`. Each run creates and removes a dedicated test team and writes `test-results/preview-skia.json`.
+
 ### Memory and preview scale on 2.20.0
 
 We used 40 mobile boards (390 × 844) with 969 objects, including image fills, transparency and Chinese and English text. On a shared six-vCPU host with Chromium and SwiftShader, we ran three live batches per editor in baseline, tuned, tuned, baseline order. A fifth editor alternated native thumbnail scales, captured a full 1× batch in 4.494 s and replayed it eight times. The timer includes both saved-version and permission checks. All 1,320 PNGs matched the reference bytes by SHA-256. The references came from individual `export_shape` calls for 1× and separate native `shape.export` calls at each smaller scale.
