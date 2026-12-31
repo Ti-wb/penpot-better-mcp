@@ -1,3 +1,4 @@
+import { saveRace } from './save-race.js';
 // Run only against a newly created, isolated local stack with its own volumes.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -117,6 +118,7 @@ try {
   const file = await rpc('create-file', { projectId: folder.id, name: project });
   await saveSession(api, config.storageState);
   const url = base + '/#/workspace?team-id=' + teamId + '&file-id=' + file.id;
+  if (oldSite) await saveRace(config,url);
   const before = data(await gateway.read(url));
   assert.equal(before.file.name, project);
   const opened = await gateway.open(url);

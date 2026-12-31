@@ -10,8 +10,8 @@ import { CallToolResultSchema, type CallToolResult } from '@modelcontextprotocol
 import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwright';
 import { WebSocket } from 'ws';
 import type { Config } from './config.js';
-import { targetPage, type DocumentTarget } from './document.js';
-import type { DesignAdapter, ExportOptions, SaveMode } from './adapter.js';
+import { parseDocument, targetPage, type DocumentTarget } from './document.js';
+import type { DesignAdapter, ExportOptions, OnTimeout, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
 import { lostTask, normalizeUpstreamResult, persistenceError } from './upstream-result.js';
@@ -28,6 +28,8 @@ function rejectionCode(result: CallToolResult): string | undefined {
     return body?.outcomeUnknown === false ? body.code : undefined;
   } catch { return undefined; }
 }
+
+interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; }
 
 interface Editor {
   target: DocumentTarget;
@@ -155,12 +157,12 @@ export class HeadlessAdapter implements DesignAdapter {
     return client;
   }
 
-  private call(name: string, args: Record<string, unknown>, previewSignal?: AbortSignal): Promise<CallToolResult> {
+  private call(name: string, args: Record<string, unknown>, options: TaskOptions = {}): Promise<CallToolResult> {
     this.diagnostics.count('upstreamCalls');
-    return this.diagnostics.span('upstreamMs', () => this.upstreamCall(name, args, previewSignal));
+    return this.diagnostics.span('upstreamMs', () => this.upstreamCall(name, args, options));
   }
 
-  private async upstreamCall(name: string, args: Record<string, unknown>, previewSignal?: AbortSignal): Promise<CallToolResult> {
+  private async upstreamCall(name: string, args: Record<string, unknown>, options: TaskOptions = {}): Promise<CallToolResult> {
     const client = await this.upstream();
     if (this.explicit && (name === 'execute_code' || name === 'export_shape')) {
       if (!this.session) throw new GatewayError('PLUGIN_UNAVAILABLE', 'The managed session disconnected before dispatch. Reopen the document.');
@@ -168,7 +170,7 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     let result: CallToolResult;
     try {
-      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs, signal:previewSignal }));
+      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs, signal:options.previewSignal }));
       if (lostTask(result)) throw new Error('Official plugin task outcome unknown');
       // The official plugin logs execution results to Chromium's console. Its
       // console cache retains returned object graphs even after GC (over 1 GiB
@@ -178,15 +180,24 @@ export class HeadlessAdapter implements DesignAdapter {
       if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
     }
     catch {
-      if (previewSignal && !this.editor?.pending) {
+      if (options.previewSignal && !this.editor?.pending) {
         // The fixed read cannot edit. Retire a still-running plugin task, but
         // never create a write recovery record for a lost preview alone.
         await this.close(true);
         throw new GatewayError('PREVIEW_TIMEOUT', 'The preview was interrupted. Reopen the page and try fewer boards.');
       }
-      // A timeout is not proof that an edit failed. Never retry dispatched code.
-      await this.close(true);
-      throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. Use read_document to review the saved file. Do not replay the script.', true);
+      // Only a dispatched mutation can enter rescue. Never replay the script,
+      // invoke another plugin task on the busy tab, or infer success from a save.
+      const error = new GatewayError('EXECUTION_UNKNOWN',
+        'The response was lost or timed out. Changes may be partial. Review read_document and recovery before continuing. Do not replay the script.', true);
+      const editor = this.editor;
+      try {
+        if (options.onTimeout && editor?.ready && !editor.lost && editor.pending) {
+          try { await options.onTimeout(error); }
+          finally { this.diagnostics.lifecycle(await this.rescue(editor)); }
+        }
+      } finally { await this.close(true); }
+      throw error;
     }
     const failure = persistenceError(result);
     if (failure) {
@@ -435,8 +446,8 @@ export class HeadlessAdapter implements DesignAdapter {
     if (!editor) return;
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Use read_document and review any pending recovery.', true);
     if (editor.lost || !editor.ready) return;
-    if (!editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
     if (editor.nativeSave) {
+      if (!editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
       // A thrown script can have made edits before skipping the official
       // handler's final await. Only a fresh successful, same-workspace
       // no-op can supply that missing native save barrier.
@@ -449,21 +460,66 @@ export class HeadlessAdapter implements DesignAdapter {
     return this.confirmLegacySave(editor);
   }
 
+  private pageState(editor: Editor, deadline: number, flush = false) {
+    // Penpot can rewrite a hash URL to ?screen=workspace. Use the same
+    // origin, subpath and file validation as open, then guard against a
+    // navigation between the Playwright check and dispatching blur.
+    const url = flush ? editor.page.url() : undefined;
+    if (url && parseDocument(url, this.config.baseUrl).fileId !== editor.target.fileId)
+      throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'The original workspace is no longer active.');
+    return within(deadline - Date.now(), editor.page.evaluate(expected => {
+      const buffered = window.onbeforeunload != null;
+      if (expected && location.href === expected && buffered) window.dispatchEvent(new Event('blur'));
+      return {saved: !!document.querySelector('[class*="__saved-status"]'), buffered};
+    }, url));
+  }
+
+  private async rescue(editor: Editor): Promise<'rescue_save_observed' | 'rescue_no_pending' | 'rescue_unconfirmed'> {
+    const deadline = Date.now() + 45_000;
+    const before = editor.saveActivity;
+    try {
+      // Penpot sends buffered edits on blur. If nothing was pending, retire
+      // immediately so a delayed script has as little time as possible to run.
+      let state = await this.pageState(editor, deadline, true);
+      if (!state.buffered && !editor.saves.size && before === editor.saveActivity)
+        return state.saved && !editor.saveFailed ? 'rescue_no_pending' : 'rescue_unconfirmed';
+      while (Date.now() < deadline && !editor.lost && editor === this.editor) {
+        if (!editor.saves.size && editor.saveFailed) break;
+        if (editor.saveActivity > before && !editor.saves.size && !state.buffered && state.saved)
+          return 'rescue_save_observed';
+        await new Promise(resolve => setTimeout(resolve, 75));
+        if (Date.now() >= deadline) break;
+        state = await this.pageState(editor, deadline);
+      }
+    } catch { /* A lost page cannot flush. The journal remains suspended. */ }
+    return 'rescue_unconfirmed';
+  }
+
   private async confirmLegacySave(editor: Editor) {
-    // Penpot 2.18.x debounces its "pending" indicator by 200 ms. A single
-    // saved-status lookup can therefore see the previous save and lose edits
-    // when we close the page. Require a stable indicator beyond that debounce,
-    // with no unfinished or failed update-file request, before releasing it.
-    let stableSince = Date.now();
-    let activity = editor.saveActivity;
+    // A previous request can complete while newer edits remain buffered.
+    // Always inspect the leave-page guard, even after an earlier clean flush.
     const deadline = Date.now() + 30_000;
+    let stable = 0, last = Date.now(), activity = editor.saveActivity;
     try {
       while (Date.now() < deadline) {
-        const saved = await within(deadline - Date.now(), editor.page.locator('[class*="__saved-status"]').count());
+        const state = await this.pageState(editor, deadline);
+        const now = Date.now();
         this.observeLoss();
-        if (Date.now() >= deadline || editor.lost || this.editor !== editor) break;
-        if (!saved || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) stableSince = Date.now();
-        else if (Date.now() - stableSince >= 750) { editor.needsSaveCheck = false; editor.pending = false; return; }
+        if (now >= deadline || editor.lost || this.editor !== editor) break;
+        if (!state.saved || state.buffered || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) {
+          stable = 0;
+          editor.needsSaveCheck = true;
+          if (state.buffered) editor.pending = true;
+        } else {
+          // An unresponsive renderer cannot advance its debounce timers.
+          stable += Math.min(100, now - last);
+          if ((!editor.needsSaveCheck && !editor.pending) || stable >= 750) {
+            editor.needsSaveCheck = false;
+            editor.pending = false;
+            return;
+          }
+        }
+        last = now;
         activity = editor.saveActivity;
         await new Promise(r => setTimeout(r, 50));
       }
@@ -486,7 +542,7 @@ export class HeadlessAdapter implements DesignAdapter {
     return binding.epoch === binding.file.epoch ? result : { ...result, _meta: { ...result._meta, saveState: 'unknown' } };
   }
 
-  private async checkedCall(target: DocumentTarget, code: string, mode: 'page' | 'file' | 'describe' = 'page', previewSignal?: AbortSignal) {
+  private async checkedCall(target: DocumentTarget, code: string, mode: 'page' | 'file' | 'describe' = 'page', options: TaskOptions = {}) {
     const checkPage = mode !== 'file';
     const marker = randomUUID();
     const expected = { fileId: target.fileId, pageId: checkPage ? target.pageId ?? null : null };
@@ -500,7 +556,7 @@ const gatewayValue = await (async()=>{
 ${code}
 })();
 if(${wrongFile}) return {...${mismatch},afterExecution:true};
-return gatewayValue;` }, previewSignal);
+return gatewayValue;` }, options);
     // Only decode the failure marker. Large successful reads keep the same
     // upstream shape and avoid an additional JSON parse or RPC.
     const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
@@ -575,13 +631,13 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.assertCertain(target);
   }
 
-  async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait') {
+  async execute(target: DocumentTarget, code: string, save: SaveMode = 'wait', onTimeout: OnTimeout = async () => {}) {
     await this.prepareExecution(target);
     const editor = this.editor!;
     const previous = { pending:editor.pending, needsSaveCheck:editor.needsSaveCheck };
     editor.needsSaveCheck = true; editor.pending = true;
     let result: CallToolResult;
-    try { result = await this.checkedCall(target, code); }
+    try { result = await this.checkedCall(target, code, 'page', {onTimeout}); }
     catch (error) {
       // The native wait can reject now and attach affected IDs only to the
       // next response. Ask once on the original tab without replaying code.
@@ -612,7 +668,10 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
 
   async flush(target: DocumentTarget): Promise<CallToolResult> {
     this.assertCertain(target);
-    await this.activate(target);
+    // A legacy save check is file-wide. The modern plugin still needs its
+    // native workspace check even after a previously clean execution.
+    if (!this.editor?.ready || this.editor.nativeSave || this.editor.lost || this.editor.target.fileId !== target.fileId)
+      await this.activate(target);
     this.assertCertain(target);
     await this.waitForSave();
     this.assertCertain(target);
@@ -628,7 +687,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
   async preview(target: DocumentTarget, ids: string[], signal: AbortSignal) {
     await this.prepareExecution(target);
     if (signal.aborted) throw new GatewayError('CANCELLED', 'Preview cancelled before export.');
-    const result = await this.checkedCall(target, previewCode(ids, target.pageId!), 'page', signal);
+    const result = await this.checkedCall(target, previewCode(ids, target.pageId!), 'page', {previewSignal:signal});
     this.assertCertain(target);
     return result;
   }

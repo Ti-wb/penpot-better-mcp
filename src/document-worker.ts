@@ -28,14 +28,23 @@ export class DocumentWorker {
   }
   get documentCount() { return this.documents.size; }
 
+  private async suspend(error: unknown) {
+    if (this.recovery && error instanceof GatewayError && error.outcomeUnknown) {
+      const {fileId,journal}=this.recovery;
+      this.reader?.invalidate?.(fileId);
+      await journal.suspend(fileId,error);
+    }
+  }
+  private beforeRescue(reply?: (error: unknown) => void) {
+    return async (error: GatewayError) => {
+      await this.suspend(error);
+      reply?.(error);
+    };
+  }
   private async protect<T>(task:()=>Promise<T>) {
     try { return await task(); }
     catch (error) {
-      if (this.recovery && error instanceof GatewayError && error.outcomeUnknown) {
-        const {fileId,journal}=this.recovery;
-        this.reader?.invalidate?.(fileId);
-        await journal.suspend(fileId,error);
-      }
+      await this.suspend(error);
       throw error;
     }
   }
@@ -153,7 +162,7 @@ export class DocumentWorker {
       } catch (error) { this.adapter.release(target); throw error; }
     }, {state:'waiting', signal});
   }
-  applyBatch(target: DocumentTarget, batch: Batch, signal: AbortSignal | undefined, liveEditor: () => boolean) {
+  applyBatch(target: DocumentTarget, batch: Batch, signal: AbortSignal | undefined, liveEditor: () => boolean, reply?: (error: unknown) => void) {
     const job: QueuedEdit = { state: 'waiting', owner: currentClient(), id: batch.queueId, signal };
     return this.serial('apply_changes', async () => {
       const store = this.reader!.changes!;
@@ -169,7 +178,7 @@ export class DocumentWorker {
       if (batch.dryRun) return { ...info, dryRun: true, snapshotId: before.snapshotId };
       const page = targetPage(target, before.pageId);
       const dispatch = async () => {
-        const verified = await this.commitBatch(page, before, plan, job);
+        const verified = await this.commitBatch(page, before, plan, job, reply);
         return { ...info, ...verified, dryRun: false, saveState: 'confirmed' as const };
       };
       if (plan.route === 'browserless') { job.wait?.check(); job.wait?.finish(); return dispatch(); }
@@ -188,7 +197,7 @@ export class DocumentWorker {
     }, job);
   }
 
-  private async commitBatch(page: DocumentTarget, before: Snapshot, plan: Plan, job: QueuedEdit) {
+  private async commitBatch(page: DocumentTarget, before: Snapshot, plan: Plan, job: QueuedEdit, reply?: (error: unknown) => void) {
     const store = this.reader!.changes!;
     const direct = plan.route === 'browserless' ? directChanges(plan) : undefined;
     const code = direct ? undefined : pluginCode(plan);
@@ -203,7 +212,7 @@ export class DocumentWorker {
         ids = direct.tempIdToRealId;
       } else {
         this.queue.defer(this, () => this.drainEditor());
-        const result = await this.adapter.execute(page, code!, 'wait');
+        const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply));
         const item = result.content.find(part => part.type === 'text');
         const body = item?.type === 'text' ? JSON.parse(item.text) : undefined;
         if (result.isError && body?.outcomeUnknown === false &&
@@ -234,7 +243,7 @@ export class DocumentWorker {
     return { snapshotId: after.snapshotId, revision: after.revn, tempIdToRealId: ids, shapeIds };
   }
 
-  execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
+  execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}, reply?: (error: unknown) => void) {
     const job: QueuedEdit = {state:'waiting',owner:currentClient(),id:options.queueId,signal:options.signal};
     return this.serial('execute_code', async () => {
       const target = this.target(handle);
@@ -266,7 +275,7 @@ export class DocumentWorker {
       try {
         checkCancelled(job);
         job.state='dispatched';
-        const result=await this.adapter.execute(target,code,save);
+        const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply));
         if (save==='wait' && result.isError) await this.savePending();
         else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();
         return result;

@@ -19,6 +19,7 @@ export PENPOT_MCP_ROUTING=paired
 npm run test:setup
 npm run test:editor
 npm run test:preview
+npm run test:save-race
 npm run test:faults
 npm run test:acceptance
 npm run test:changes
@@ -33,6 +34,8 @@ npm run test:reads
 | `npm run test:setup` | Empty installation with the Traditional Chinese wizard, password login, repeat setup, exclusive lock, shared stdio, protected export, offline sidecar, real saved read, revocation, locating interrupted files and upgrade rollback |
 | `npm run test:acceptance` | Build, stdio, PNG, four clients sharing one credential, cross-file overlap, isolated credentials, version conflict before dispatch and exclusive management |
 | `npm run test:editor` | Competing sessions, late sockets, native waits, rejection, navigation, pages and PNG/SVG. A simulated backend rejection exercises the actual Plugin and rollback warning |
+| `npm run test:preview` | Compare ten live PNG previews with official exports, then check missing boards and version conflicts on the local fixture |
+| `npm run test:save-race` | Hold the first save across another edit, verify after tearing down Chromium, then force an SDK timeout and verify partial-save recovery and review. Local fixture only. The legacy suite also checks overlapping saves |
 | `npm run test:faults` | Browser loss, timeouts, startup, shutdown under load, recovery reads and retry. Use only the local fixture |
 | `npm run test:reads` | Team and project discovery, conditional reads, matching 3,000-shape scans, second page, selective results and write visibility |
 | `npm run test:research` | [Disposable team study](write-research.md) of team search, permission revocation, text updates, stale revisions, collaboration and snapshot restore. Restricted to the local fixture |

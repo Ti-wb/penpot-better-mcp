@@ -28,6 +28,12 @@ interface Handle { entry: Entry; active: number; usedAt: number; }
 interface GatewayLimits { handleTtlMs?: number; queueTimeoutMs?: number; }
 const handleLimit = 128;
 
+// A timeout can reach the caller while the original operation still owns
+// admission, its handle and the browser. Shutdown drains that original work.
+function withTimeoutReply<T>(run: (reply: (error: unknown) => void) => Promise<T>) {
+  return new Promise<T>((resolve, reject) => run(reject).then(resolve, reject));
+}
+
 /** One FIFO per file. Each authenticated client has its own editor and handles. */
 export class Gateway implements GatewayApi {
   private readonly workers = new Map<string, Entry>();
@@ -71,9 +77,9 @@ export class Gateway implements GatewayApi {
         const batch = result.data;
         const target = documentPage(batch.url, this.baseUrl, batch.pageId);
         const fileId = target.fileId;
-        return this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
+        return withTimeoutReply(reply => this.dispatch('apply_changes', () => this.workers.get(this.key(fileId)) ?? this.create(fileId),
           entry => entry.worker.applyBatch(target, batch, signal, () =>
-            [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources)));
+            [...this.workers.values()].some(e => e.fileId === fileId && e.adapter.hasResources), reply)));
       };
     }
     const create = reader?.createFile?.bind(reader);
@@ -253,17 +259,17 @@ export class Gateway implements GatewayApi {
   }
   inspect(handle: string) { return this.use('inspect_document', handle, e => e.worker.inspect(handle)); }
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
-    if (options.scope==='management') return this.exclusive(async()=>{
+    if (options.scope==='management') return withTimeoutReply(reply => this.exclusive(async()=>{
       const entry=this.target(handle);
       await this.journal?.assertReady(entry.fileId);
       await this.prepareManagement();
-      try { return await entry.worker.execute(handle, code, 'wait', options); }
+      try { return await entry.worker.execute(handle, code, 'wait', options, reply); }
       finally {
         this.reader?.clear();
         await this.releaseEntries([...this.workers.values()]);
       }
-    }, options.signal);
-    return this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options));
+    }, options.signal));
+    return withTimeoutReply(reply => this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options, reply)));
   }
   queuedByUrl(url: string, queueId: string, cancel: boolean) {
     const { fileId } = parseDocument(url, this.baseUrl);
