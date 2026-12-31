@@ -136,7 +136,7 @@ export class WorkerPool {
         waiter.reject(memoryPressure());
         continue;
       }
-      waiter.reject(new GatewayError('WORKER_CAPACITY', 'Other files have unconfirmed saves and cannot be reclaimed. Flush or resolve those files before opening another one.'));
+      waiter.reject(new GatewayError('WORKER_CAPACITY', 'No editor can be reclaimed. Wait for browser cleanup or resolve unconfirmed saves before opening another file.'));
     }
   }
 }

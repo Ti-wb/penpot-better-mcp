@@ -140,6 +140,7 @@ test('a stalled restart checks memory after retirement and frees an empty slot o
     const f = await stalledFixture(t);
     const {g,adapter,b} = f;
     const close = adapter.close;
+    if (!relieved) Object.assign(adapter,{stalled:false}); // Lost after reporting the stall.
     adapter.close = async () => { await close(); if (relieved) pressure = false; };
     pressure = true;
     if (!relieved) {

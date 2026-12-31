@@ -53,6 +53,10 @@ export class DocumentWorker {
     catch (error) {
       await this.suspend(error);
       throw error;
+    } finally {
+      // A later page loss or saved read can clear the adapter before the
+      // next activation. Keep the reason even across failed operations.
+      if (this.adapter.stalled) this.recycle = 'pending';
     }
   }
   private async saved() {
@@ -72,12 +76,14 @@ export class DocumentWorker {
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
 
-  // Run once inside the slot, before activation, snapshot checks and write
-  // intent. Use normal save-confirming retirement and retain page bindings.
-  private async recycleStalled() {
-    if (!this.adapter.stalled && this.recycle !== 'pending') return;
+  private get needsRetirement() {
+    return this.recycle === 'pending' || this.adapter.retirementPending || this.adapter.stalled;
+  }
+  // Keep the slot busy through retirement, then check memory before activation.
+  private async prepareRestart(wait?: QueueWait) {
     await this.retire();
     this.scheduler?.checkRestart();
+    wait?.check();
   }
 
   // A page selection or an internal save probe may have stalled before
@@ -137,10 +143,8 @@ export class DocumentWorker {
     let started = false;
     const run = async () => {
       wait?.check();
-      if (usesEditor && operation !== 'apply_changes' && operation !== 'close_document') {
-        await this.recycleStalled();
-        wait?.check();
-      }
+      if (usesEditor && operation !== 'apply_changes' && operation !== 'close_document' && this.needsRetirement)
+        await this.prepareRestart(wait);
       if (operation !== 'apply_changes') wait?.finish();
       return task();
     };
@@ -241,8 +245,8 @@ export class DocumentWorker {
       const browser = async () => {
         job.wait?.check();
         checkCancelled(job);
-        await this.recycleStalled();
-        job.wait?.check(); job.wait?.finish();
+        if (this.needsRetirement) await this.prepareRestart(job.wait);
+        job.wait?.finish();
         try {
           await this.adapter.prepareExecution?.(page);
           // A cold launch can take seconds. Recheck after activation and before the first setter.

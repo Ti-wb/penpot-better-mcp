@@ -229,14 +229,40 @@ test('a stalled context does not prevent saved or forced browser and client clea
 
 test('a browser still connected after cleanup timeout remains owned until close succeeds', async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']});
-  const adapter = adapterWith({nativeSave:true,stalled:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
-  Object.assign(adapter,{browser:{isConnected:()=>true,close:never}});
-  const {error} = await settle(t,adapter.close());
-  assert(error instanceof GatewayError && error.code === 'BROWSER_CLOSE_FAILED');
-  assert(adapter.hasResources);
-  adapter['browser']!.close = async () => {};
-  await adapter.close();
-  assert(!adapter.hasResources);
+  for (const disconnected of [false,true]) {
+    const adapter = adapterWith({nativeSave:true,stalled:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
+    Object.assign(adapter,{browser:{isConnected:()=>true,close:never}});
+    const {error} = await settle(t,adapter.close());
+    assert(error instanceof GatewayError && error.code === 'BROWSER_CLOSE_FAILED');
+    assert(adapter.hasResources);
+    const retry = t.mock.fn(async () => {});
+    Object.assign(adapter['browser']!,{isConnected:()=>!disconnected,close:retry});
+    await adapter.close();
+    assert.equal(retry.mock.callCount(),disconnected ? 0 : 1);
+    assert(!adapter.hasResources);
+  }
+});
+
+test('a retained browser must finish closing and pass the memory check before a same-file restart', async t => {
+  let pressure = false, closes = 0;
+  t.mock.method(process,'availableMemory',()=>pressure ? 0 : 1024**3);
+  const adapter = adapterWith({nativeSave:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
+  adapter['browser']!.close = async () => { if (++closes === 1) throw Error('still connected'); };
+  const gateway = new Gateway(()=>adapter,base,600_000,undefined,1);
+  t.after(()=>gateway.shutdown());
+  adapter.open = async()=>ok;
+  const {documentHandle} = await gateway.open(url);
+  await assert.rejects(gateway.closeDocument(documentHandle!),{code:'BROWSER_CLOSE_FAILED'});
+  assert.equal(gateway['pool'].residentCount,1);
+  pressure = true;
+  adapter.open = async()=>assert.fail('activation before restart check');
+  await assert.rejects(gateway.inspect(documentHandle!),{code:'MEMORY_PRESSURE'});
+  assert.equal(closes,2);
+  assert.equal(gateway['pool'].residentCount,0);
+  pressure = false;
+  adapter.prepareExecution = async()=>{};
+  adapter.execute = async()=>ok;
+  assert.equal((await gateway.execute(documentHandle!,'return 1;'))._meta?.pluginStorageReset,undefined);
 });
 
 test('legacy save checks notice late buffers even after a clean flush and ignore time spent frozen', async t => {

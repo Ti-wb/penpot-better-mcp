@@ -284,6 +284,10 @@ test('a stalled preview announces retirement, invalidates the capture and preser
   const first = await g.preview!(request);
   assert.equal(first._meta?.editorStalled,true);
   assert.equal(data(first).source,'live');
+  // A clean page loss and intervening saved read can remove all adapter
+  // state before the next browser operation.
+  Object.assign(adapter,{stalled:false});
+  await g.read(url);
   assert.equal(data(await g.preview!(request)).source,'live');
   assert.equal(data(await g.preview!(request)).source,'snapshot');
   assert.equal((await g.execute(input.documentHandle,'return true;'))._meta?.pluginStorageReset,true);

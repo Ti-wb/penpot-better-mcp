@@ -117,7 +117,8 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private get page() { return this.editor?.page; }
   get hasResources() { return !!(this.browser || this.context || this.client || this.sockets.size); }
-  get stalled() { return !!this.editor?.stalled && !this.editor.lost; }
+  get retirementPending() { return !!this.browser && (!this.editor || this.editor.lost); }
+  get stalled() { return !!this.editor?.stalled; }
 
   get editorStatus() {
     return !this.editor ? 'idle' as const : this.editor.lost ? 'offline' as const :
@@ -847,9 +848,10 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.sockets.clear();
     // Keep ownership on timeout. launch() must finish this close before
     // it can allocate a replacement, and the pool cannot reuse the slot.
-    const closed = browser && within(10_000, browser.close()).then(() => true, () => !browser.isConnected());
+    // An earlier timed-out close may already have finished in the meantime.
+    const closed = browser?.isConnected() && within(10_000, browser.close()).then(() => true, () => false);
     if (client) await finish(client.close());
-    if (await closed) {
+    if (browser && (await closed || !browser.isConnected())) {
       this.browser = undefined;
       this.diagnostics.lifecycle('browser_closed', force);
     }

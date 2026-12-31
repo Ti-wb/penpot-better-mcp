@@ -13,6 +13,8 @@ export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 
 export interface DesignAdapter {
   /** Resources still owned by this adapter, including after a failed close. */
   readonly hasResources: boolean;
+  /** A previous browser must finish closing before this slot can restart. */
+  readonly retirementPending?: boolean;
   /** A completed plugin call spent the layout deadline waiting to start. */
   readonly stalled?: boolean;
   /** Cache eviction hint only. Every read still checks with the server. */
