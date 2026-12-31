@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import { loadConfig } from '../src/config.js';
 import { GatewayError } from '../src/errors.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
@@ -17,8 +19,10 @@ function adapterWith(editor: Record<string, unknown>, diagnostics?: Diagnostics)
   const adapter = new HeadlessAdapter(loadConfig({}), diagnostics);
   Object.assign(adapter, {client: {callTool: async () => ok, close: async () => {}}, browser: {isConnected: () => true, close: async () => {}},
     context: {close:async()=>{}},
-    editor: {target: {fileId: 'file'}, file: {epoch: 0, handles: 1}, ready: true, nativeSave: false, lost: false, lostWrites: false, pending: true, saves: new Set(),
+    editor: {target: {fileId, url}, file: {epoch: 0, handles: 1}, ready: true, nativeSave: false, lost: false, lostWrites: false, pending: true, saves: new Set(),
       saveActivity: 0, saveFailed: false, needsSaveCheck: true, ...editor}});
+  const {page} = adapter['editor']!;
+  page.url ??= () => url;
   return adapter;
 }
 async function settle(t: test.TestContext, promise: Promise<unknown>, tick = 1000) {
@@ -108,27 +112,62 @@ test('a frozen page reports an unconfirmed save instead of waiting forever', asy
   assert(error instanceof GatewayError); assert.equal(error.code, 'SAVE_UNCONFIRMED');
 });
 
+test('a save that predates a failure cannot clear it, but a subsequent retry can', () => {
+  for (const networkError of [false,true]) {
+    const page = new EventEmitter();
+    const adapter = adapterWith({page});
+    const editor = adapter['editor']!;
+    adapter['observeSaves'](editor);
+    const save = () => {
+      const request = {url:()=>base+'/api/rpc/command/update-file'};
+      page.emit('request',request);
+      return (ok:boolean) => {
+        if (!ok && networkError) page.emit('requestfailed',request);
+        else {
+          page.emit('response',{request:()=>request,ok:()=>ok});
+          page.emit('requestfinished',request);
+        }
+      };
+    };
+    const older = save(), newer = save();
+    newer(false);
+    older(true);
+    assert(editor.saveFailed);
+    save()(true);
+    assert(!editor.saveFailed && editor.saves.size===0);
+  }
+});
+
 test('only an explicit legacy save prompts a persistently buffered matching workspace once', async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']});
-  for (const mode of ['flush','continuous','read','idle','sending','failed','changed']) {
+  for (const mode of ['flush','continuous','read','idle','sending','failed','changed','switched','unsent','late','cleared']) {
     const start = Date.now();
     const prompts: number[] = [];
-    const target = {fileId,url};
+    const pageId='33333333-3333-4333-8333-333333333333';
+    const target = {fileId,pageId,url:url+'&page-id='+pageId};
+    let resume: (()=>void) | undefined;
     const adapter = adapterWith({target, saves:new Set(mode==='sending' ? [{}] : []), page:{isClosed:()=>false,
-      url:()=> mode==='changed' ? url.replace(fileId,'33333333-3333-4333-8333-333333333333') : url,
-      evaluate: async (_fn:unknown, expected?:string)=>{
-        if (expected) {
-          prompts.push(Date.now()-start);
-          adapter['editor']!.saveActivity++; // An earlier save finished, but more changes may be buffered.
-        }
-        return {saved:true,buffered:mode!=='flush' || Date.now()-start<6000};
+      url:()=> mode==='changed' ? target.url.replace(fileId,pageId) :
+        mode==='switched' && prompts.length ? target.url.replace(pageId,fileId) : target.url,
+      evaluate: async (fn:Function, args:{prompt:boolean})=>{
+        const elapsed = Date.now()-start;
+        const buffered = mode==='cleared' ? elapsed!==5000 && elapsed<12_000 :
+          !['flush','switched','unsent'].includes(mode) || elapsed<6000;
+        if (!args.prompt) return {saved:true,buffered};
+        if (mode==='late') await new Promise<void>(resolve=>{resume=resolve;});
+        return runInNewContext('('+fn+')(args)',{args,Date,Event,location:{href:target.url},
+          document:{querySelector:()=>true},window:{onbeforeunload:buffered ? true : null,dispatchEvent:()=>{
+            prompts.push(Date.now()-start);
+            if (mode!=='unsent') adapter['editor']!.saveActivity++;
+          }}});
       }}});
     const editor = adapter['editor']!;
     if (mode==='failed') editor.saveFailed = true;
     const work = mode==='read' ? adapter.flushPending(20_000) : mode==='idle' ? adapter.flushPending() : adapter.flush(target);
     const {error} = await settle(t,work,1000);
-    assert.deepEqual(prompts,mode==='flush' || mode==='continuous' ? [5000] : [],mode);
-    if (mode==='flush') {
+    if (mode==='late') { assert(resume); resume(); await new Promise(resolve=>setImmediate(resolve)); }
+    assert.deepEqual(prompts,mode==='cleared' ? [11000] : ['flush','continuous','switched','unsent'].includes(mode) ? [5000] : [],mode);
+    if (mode==='flush' || mode==='cleared') {
       assert.equal(error,undefined);
       assert(Date.now()-start>=6750);
       assert.equal(editor.pending,false);
@@ -381,7 +420,9 @@ test('legacy save checks notice late buffers even after a clean flush and ignore
   t.mock.timers.tick(5000);
   await new Promise(resolve=>setImmediate(resolve));
   assert(adapter['editor']!.pending,'one response after a long stall is not stable');
-  assert.deepEqual(await settle(t,flush),{value:undefined});
+  const cleanAt = Date.now();
+  assert.deepEqual(await settle(t,flush,50),{value:undefined});
+  assert.equal(Date.now()-cleanAt,750);
   assert(!adapter['editor']!.pending);
   assert(probes >= 10);
 });

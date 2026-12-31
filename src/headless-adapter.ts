@@ -82,6 +82,8 @@ interface Editor {
   saves: Set<Request>;
   saveActivity: number;
   saveFailed: boolean;
+  /** Activity counter at the last legacy blur. A prompt alone cannot certify saving. */
+  promptActivity?: number;
   needsSaveCheck: boolean;
   saveStuck?: boolean;
   stalled?: boolean;
@@ -439,9 +441,24 @@ export class HeadlessAdapter implements DesignAdapter {
         editor.needsSaveCheck = true; editor.pending = true;
       }
     });
-    editor.page.on('response', response => { if (isSave(response.request())) editor.saveFailed = !response.ok(); });
+    // An overlapping successful response can belong to an older edit. Only
+    // a request started after the failure can establish a successful retry.
+    let inFlightAtFailure: WeakSet<Request> | undefined;
+    const failed = () => {
+      editor.saveFailed = true;
+      inFlightAtFailure = new WeakSet(editor.saves);
+    };
+    editor.page.on('response', response => {
+      const request = response.request();
+      if (!editor.saves.has(request)) return;
+      if (!response.ok()) failed();
+      else if (editor.saveFailed && !inFlightAtFailure?.has(request)) {
+        editor.saveFailed = false;
+        inFlightAtFailure = undefined;
+      }
+    });
     editor.page.on('requestfinished', request => { if (editor.saves.delete(request)) editor.saveActivity++; });
-    editor.page.on('requestfailed', request => { if (editor.saves.delete(request)) { editor.saveActivity++; editor.saveFailed = true; } });
+    editor.page.on('requestfailed', request => { if (editor.saves.delete(request)) { editor.saveActivity++; failed(); } });
   }
 
   private async connectPlugin(editor: Editor) {
@@ -540,23 +557,22 @@ export class HeadlessAdapter implements DesignAdapter {
     return this.confirmLegacySave(editor, deadline, mode);
   }
 
-  private pageState(editor: Editor, deadline: number, flush?: 'explicit' | 'rescue') {
+  private pageState(editor: Editor, deadline: number, mode: SaveCheck | 'rescue', prompt = false) {
     // Penpot can rewrite a hash URL to ?screen=workspace. Use the same
     // origin, subpath and file validation as open, then guard against a
-    // navigation between the Playwright check and dispatching blur.
-    const url = flush ? editor.page.url() : undefined;
-    if (url) {
-      const current = parseDocument(url, this.config.baseUrl);
-      if (current.fileId !== editor.target.fileId ||
-          (flush === 'explicit' && editor.target.pageId && current.pageId !== editor.target.pageId))
-        throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'The original workspace is no longer active.');
-    }
-    return within(deadline - Date.now(), editor.page.evaluate(expected => {
+    // navigation between the Playwright check and every sample, even after blur.
+    const url = editor.page.url();
+    const current = parseDocument(url, this.config.baseUrl);
+    if (current.fileId !== editor.target.fileId ||
+        (mode === 'explicit' && editor.target.pageId && current.pageId !== editor.target.pageId))
+      throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'The original workspace is no longer active.');
+    return within(deadline - Date.now(), editor.page.evaluate(({url, prompt, deadline}) => {
+      if (location.href !== url) throw Error('Workspace changed during save');
       const buffered = window.onbeforeunload != null;
-      if (expected && location.href !== expected) throw Error('Workspace changed during save');
-      if (expected && buffered) window.dispatchEvent(new Event('blur'));
+      // A renderer can resume after the local Playwright deadline has expired.
+      if (prompt && buffered && Date.now() < deadline) window.dispatchEvent(new Event('blur'));
       return {saved: !!document.querySelector('[class*="__saved-status"]'), buffered};
-    }, url));
+    }, {url, prompt, deadline}));
   }
 
   private async rescue(editor: Editor): Promise<'rescue_save_observed' | 'rescue_no_pending' | 'rescue_unconfirmed'> {
@@ -565,7 +581,7 @@ export class HeadlessAdapter implements DesignAdapter {
     try {
       // Penpot sends buffered edits on blur. If nothing was pending, retire
       // immediately so a delayed script has as little time as possible to run.
-      let state = await this.pageState(editor, deadline, 'rescue');
+      let state = await this.pageState(editor, deadline, 'rescue', true);
       if (!state.buffered && !editor.saves.size && before === editor.saveActivity)
         return state.saved && !editor.saveFailed ? 'rescue_no_pending' : 'rescue_unconfirmed';
       while (Date.now() < deadline && !editor.lost && editor === this.editor) {
@@ -574,7 +590,7 @@ export class HeadlessAdapter implements DesignAdapter {
           return 'rescue_save_observed';
         await new Promise(resolve => setTimeout(resolve, 75));
         if (Date.now() >= deadline) break;
-        state = await this.pageState(editor, deadline);
+        state = await this.pageState(editor, deadline, 'rescue');
       }
     } catch { /* A lost page cannot flush. The journal remains suspended. */ }
     return 'rescue_unconfirmed';
@@ -583,7 +599,7 @@ export class HeadlessAdapter implements DesignAdapter {
   private async confirmLegacySave(editor: Editor, deadline: number, mode: SaveCheck) {
     // A previous request can complete while newer edits remain buffered.
     // Always inspect the leave-page guard, even after an earlier clean flush.
-    let stable = 0, last = Date.now(), activity = editor.saveActivity;
+    let stable = 0, last = Date.now(), activity = editor.saveActivity, wasClean = false;
     let bufferedSince: number | undefined, prompted = false;
     // A previous writer may have used nearly all the read budget. A fresh
     // tab still needs its full stable interval, even if it has never edited.
@@ -594,20 +610,27 @@ export class HeadlessAdapter implements DesignAdapter {
         // Prompt the original tab once. Only the normal quiet period confirms it.
         const prompt = mode === 'explicit' && !prompted && bufferedSince !== undefined &&
           Date.now() - bufferedSince >= legacyFlushMs && !editor.saves.size && !editor.saveFailed;
-        const state = await this.pageState(editor, deadline, prompt ? 'explicit' : undefined);
-        if (prompt) prompted = true;
+        const before = editor.saveActivity;
+        const state = await this.pageState(editor, deadline, mode, prompt);
+        if (prompt && state.buffered) {
+          prompted = true;
+          editor.promptActivity = before;
+        }
         const now = Date.now();
         this.observeLoss();
         if (editor.lost || this.editor !== editor) break;
         bufferedSince = state.buffered ? bufferedSince ?? now : undefined;
-        if (!state.saved || state.buffered || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) {
+        if (!state.saved || state.buffered || editor.saves.size || editor.saveFailed ||
+            editor.promptActivity === editor.saveActivity || activity !== editor.saveActivity) {
           idleRead = false;
           stable = 0;
+          wasClean = false;
           editor.needsSaveCheck = true;
           if (state.buffered) editor.pending = true;
         } else if (now < deadline) {
           // An unresponsive renderer cannot advance its debounce timers.
-          stable += Math.min(100, now - last);
+          if (wasClean) stable += Math.min(100, now - last);
+          wasClean = true;
           if ((!editor.needsSaveCheck && !editor.pending) || stable >= legacyStableMs) {
             editor.needsSaveCheck = false;
             editor.pending = false;
