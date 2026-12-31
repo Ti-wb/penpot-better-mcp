@@ -31,7 +31,10 @@ export function createHttpApp(gateway: GatewayApi, token: string | Authorize) {
       seen.set(key,activity);
       if (seen.size>128) seen.delete(seen.keys().next().value!);
     }
-    const server = createMcpServer(gateway, principal, activity, probe);
+    const server = createMcpServer(gateway, principal, activity, probe, async () => {
+      const current = await authorize(req.headers.authorization || '').catch(() => undefined);
+      return current?.role === 'edit' && (current.key ?? current.name) === key;
+    });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
     try { await server.connect(transport); await transport.handleRequest(req, res, req.body); }

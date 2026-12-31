@@ -128,6 +128,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `open_document`、`inspect_document`、`open_page` | 依連結開啟背景編輯器、查看能力、切換到指定頁面 |
 | `high_level_overview`、`penpot_api_info` | 查詢官方 Plugin API 用法 |
 | `execute_code`、`queued_edit` | 執行受信任的外掛腳本、查詢或取消還在等待的工作 |
+| `preview_boards` | 一次預覽同一個已開啟頁面的 2 至 10 張畫板，依序回傳 PNG |
 | `export_shape` | 用文件連結讀取已儲存的 PNG 原始填圖，或用編輯器 handle 匯出成圖、SVG 和即時填圖 |
 | `flush_document`、`close_document` | 確認儲存、釋放不再使用的文件連線 |
 

@@ -1,3 +1,4 @@
+import { previewBoards, type PreviewInput } from './preview.js';
 import { conflict, directChanges, planBatch, pluginCode, unconfirmed, verifyBatch,
   type Batch, type IdMap, type Plan, type Snapshot } from './changes.js';
 import type { RecoveryJournal } from './recovery.js';
@@ -281,6 +282,15 @@ export class DocumentWorker {
     if (!result.isError) await this.saved();
     return result;
   }); }
+  preview(input: PreviewInput, signal?: AbortSignal) {
+    return this.serial('preview_boards', async () => {
+      const target = this.target(input.documentHandle);
+      if (!target.pageId || !this.reader?.changes || !this.adapter.preview)
+        throw new GatewayError('PREVIEW_UNAVAILABLE', 'Open a page with an edit connection and saved reads enabled.');
+      await this.savePending();
+      return previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal);
+    }, {state:'waiting',signal});
+  }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
   /** Only the gateway can retire an unused handle without a client close. */

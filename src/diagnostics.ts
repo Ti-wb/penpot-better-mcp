@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Plan } from './changes.js';
 import { GatewayError } from './errors.js';
 
-export type Operation = 'create_file' | 'gateway_status' | 'list_documents' | 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'apply_changes' | 'execute_code' | 'flush_document' | 'export_shape' | 'export_saved_fill' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
+export type Operation = 'create_file' | 'gateway_status' | 'list_documents' | 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'apply_changes' | 'execute_code' | 'flush_document' | 'export_shape' | 'preview_boards' | 'export_saved_fill' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
 type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs';
 type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected';
 type RecordSink = (record: Record<string, unknown>) => void;
@@ -34,7 +34,7 @@ function resultError(result: ReturnType<typeof toolResult>): string | undefined 
   if (typeof first === 'string' && first.length < 4096) {
     try {
       const { code } = JSON.parse(first);
-      if (['DOCUMENT_CONTEXT_CHANGED', 'PLUGIN_PERMISSION_DENIED', 'SCRIPT_SYNTAX_ERROR', 'PLUGIN_UNAVAILABLE', 'BUSY'].includes(code)) return code;
+      if (['DOCUMENT_CONTEXT_CHANGED', 'PLUGIN_PERMISSION_DENIED', 'SCRIPT_SYNTAX_ERROR', 'PREVIEW_FAILED', 'PLUGIN_UNAVAILABLE', 'BUSY'].includes(code)) return code;
     } catch { /* Plain upstream errors have no structured code. */ }
   }
   return 'UPSTREAM_TOOL_ERROR';

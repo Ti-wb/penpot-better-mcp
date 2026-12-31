@@ -1,3 +1,4 @@
+import { previewSchema } from './preview.js';
 import { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
 import { FileQueue, QueueWait, type ExecuteOptions } from './file-queue.js';
@@ -15,6 +16,7 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
   exportSavedFill?: (url: string, shapeId: string, pageId?: string, snapshotId?: string) => ReturnType<SavedDocumentReader['read']>;
   list?: SavedDocumentReader['list'];
   createFile?: SavedDocumentReader['createFile'];
+  preview?: DocumentWorker['preview'];
   apply?: (input: BatchInput, signal?: AbortSignal) => ReturnType<DocumentWorker['applyBatch']>;
   queuedByUrl?: (url: string, queueId: string, cancel: boolean) => unknown;
   queued?: (handle: string, queueId:string, cancel:boolean) => unknown;
@@ -41,6 +43,7 @@ export class Gateway implements GatewayApi {
   private drained?: () => void;
   private closing?: Promise<void>;
   private maintenance?: Promise<unknown>;
+  readonly preview?: GatewayApi['preview'];
   readonly apply?: GatewayApi['apply'];
   readonly list?: SavedDocumentReader['list'];
   readonly createFile?: SavedDocumentReader['createFile'];
@@ -57,6 +60,11 @@ export class Gateway implements GatewayApi {
     }, Math.min(ttl, 60_000)).unref();
     this.pool = new WorkerPool(maxWorkers, diagnostics);
     if (reader?.changes) {
+      this.preview = async (input, signal) => {
+        const parsed = previewSchema.safeParse(input);
+        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', 'Use one handle and 2–10 distinct board UUIDs.');
+        return this.use('preview_boards', parsed.data.documentHandle, e => e.worker.preview(parsed.data, signal));
+      };
       this.apply = async (input, signal) => {
         const result = batchSchema.safeParse(input);
         if (!result.success) throw new GatewayError('INVALID_BATCH', 'Check the operations and batch parameters.');

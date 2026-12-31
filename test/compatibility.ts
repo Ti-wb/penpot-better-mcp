@@ -140,6 +140,11 @@ try {
   );
   const exported = await gateway.export(reopened, { shapeId: shape, format: 'png' });
   assert.equal(exported.content[0].type, 'image');
+  const boards = data(await gateway.execute(reopened,
+    'return [0,1].map(i=>{const b=penpot.createBoard();b.resize(64,36);b.x=i*100;return b.id;});')).result;
+  const preview = await gateway.preview!({documentHandle:reopened, boardIds:boards});
+  assert(!preview.isError && preview.content.filter(item => item.type==='image').length === 2);
+  console.log('PASS two-board live preview');
   const renamed = await gateway.apply!({ url, mode: 'browser', operations: [{ type: 'rename', id: shape, name: 'Renamed' }] });
   assert.equal(renamed.route, 'browser');
   assert.equal(data(await gateway.read(url, { view: 'shapes', shapeIds: [shape] })).shapes[0].name, 'Renamed');

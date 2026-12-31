@@ -91,6 +91,8 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 
 ## Concurrent work
 
+For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 2–10 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one live Plugin task. Concurrent changes can invalidate the entire response. The first text block lists `boards` in input order. Each has an `image` index into MCP content plus pixel dimensions, or an individual `error`. If every board fails the tool returns an error. Output is 1× PNG with limits of 16,384 pixels per side, 16 million pixels and 8 MiB of PNGs in total. Allow for base64 overhead. Split large requests. Use `export_shape` for single images, fills, SVG or selection.
+
 All agents should use the same gateway with **separate credentials**. Each credential has its own handles and Plugin storage. Agents sharing one credential also share storage. Keep progress client-side. Switching pages retains storage, while closing the last handle for that editor, idle reclamation, eviction and recovery can clear it.
 
 All pages of a file share a FIFO. Other files can run in parallel. Use a fresh UUID as `queueId` for each file edit. A second call from the same credential can check `queued_edit({documentHandle,queueId})` or pass `cancel:true` while waiting. `ahead` counts earlier jobs. `ALREADY_DISPATCHED`, `NOT_QUEUED` or an absent ID never justify replay.

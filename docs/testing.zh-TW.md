@@ -18,6 +18,7 @@ npm run fixture:setup
 export PENPOT_MCP_ROUTING=paired
 npm run test:setup
 npm run test:editor
+npm run test:preview
 npm run test:faults
 npm run test:acceptance
 npm run test:changes

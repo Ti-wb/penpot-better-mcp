@@ -1,3 +1,4 @@
+import { previewCode } from './preview.js';
 import type { AutoLogin } from './auto-login.js';
 import { launchChromium } from './trust.js';
 import { siteUrl } from './site.js';
@@ -154,12 +155,12 @@ export class HeadlessAdapter implements DesignAdapter {
     return client;
   }
 
-  private call(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+  private call(name: string, args: Record<string, unknown>, previewSignal?: AbortSignal): Promise<CallToolResult> {
     this.diagnostics.count('upstreamCalls');
-    return this.diagnostics.span('upstreamMs', () => this.upstreamCall(name, args));
+    return this.diagnostics.span('upstreamMs', () => this.upstreamCall(name, args, previewSignal));
   }
 
-  private async upstreamCall(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+  private async upstreamCall(name: string, args: Record<string, unknown>, previewSignal?: AbortSignal): Promise<CallToolResult> {
     const client = await this.upstream();
     if (this.explicit && (name === 'execute_code' || name === 'export_shape')) {
       if (!this.session) throw new GatewayError('PLUGIN_UNAVAILABLE', 'The managed session disconnected before dispatch. Reopen the document.');
@@ -167,7 +168,7 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     let result: CallToolResult;
     try {
-      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs }));
+      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs, signal:previewSignal }));
       if (lostTask(result)) throw new Error('Official plugin task outcome unknown');
       // The official plugin logs execution results to Chromium's console. Its
       // console cache retains returned object graphs even after GC (over 1 GiB
@@ -177,6 +178,12 @@ export class HeadlessAdapter implements DesignAdapter {
       if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
     }
     catch {
+      if (previewSignal && !this.editor?.pending) {
+        // The fixed read cannot edit. Retire a still-running plugin task, but
+        // never create a write recovery record for a lost preview alone.
+        await this.close(true);
+        throw new GatewayError('PREVIEW_TIMEOUT', 'The preview was interrupted. Reopen the page and try fewer boards.');
+      }
       // A timeout is not proof that an edit failed. Never retry dispatched code.
       await this.close(true);
       throw new GatewayError('EXECUTION_UNKNOWN', 'Upstream response was lost or timed out. Use read_document to review the saved file. Do not replay the script.', true);
@@ -479,7 +486,7 @@ export class HeadlessAdapter implements DesignAdapter {
     return binding.epoch === binding.file.epoch ? result : { ...result, _meta: { ...result._meta, saveState: 'unknown' } };
   }
 
-  private async checkedCall(target: DocumentTarget, code: string, mode: 'page' | 'file' | 'describe' = 'page') {
+  private async checkedCall(target: DocumentTarget, code: string, mode: 'page' | 'file' | 'describe' = 'page', previewSignal?: AbortSignal) {
     const checkPage = mode !== 'file';
     const marker = randomUUID();
     const expected = { fileId: target.fileId, pageId: checkPage ? target.pageId ?? null : null };
@@ -493,7 +500,7 @@ const gatewayValue = await (async()=>{
 ${code}
 })();
 if(${wrongFile}) return {...${mismatch},afterExecution:true};
-return gatewayValue;` });
+return gatewayValue;` }, previewSignal);
     // Only decode the failure marker. Large successful reads keep the same
     // upstream shape and avoid an additional JSON parse or RPC.
     const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
@@ -616,6 +623,14 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.observeLoss();
     if (this.editor?.lost) await this.close();
     else await this.waitForSave();
+  }
+
+  async preview(target: DocumentTarget, ids: string[], signal: AbortSignal) {
+    await this.prepareExecution(target);
+    if (signal.aborted) throw new GatewayError('CANCELLED', 'Preview cancelled before export.');
+    const result = await this.checkedCall(target, previewCode(ids, target.pageId!), 'page', signal);
+    this.assertCertain(target);
+    return result;
   }
 
   async exportShape(target: DocumentTarget, args: ExportOptions) {

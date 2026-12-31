@@ -91,6 +91,8 @@
 
 ## 多 Agent 協作
 
+批次預覽請用編輯權限呼叫 `preview_boards({documentHandle, boardIds, expectedSnapshotId})`，傳入同頁 2 至 10 個不同的畫板 UUID。快照可省略。Gateway 會先確認前面的編輯已儲存，再透過一次外掛工作取得即時預覽，並在前後核對已儲存版本與權限。期間若有其他修改，整批可能失效。第一個文字區塊的 `boards` 依輸入排序，各項含指向 MCP content 的 `image` 索引及圖片尺寸，或個別的 `error`。全數失敗時工具會回報錯誤。輸出為 1 倍 PNG，單邊最多 16,384 像素，整批最多 1,600 萬像素、PNG 合計 8 MiB。請預留 base64 編碼空間，超限時拆批。單張、填圖、SVG 與選取範圍請用 `export_shape`。
+
 每位 Agent 建議用**獨立憑證**連到同一個 Gateway。不同憑證有各自的 handle 和 Plugin 暫存。共用憑證也會共用暫存。請在 client 保留進度。切頁可保留暫存，關閉該編輯器最後一個 handle、閒置回收、容量回收和復原都可能清空暫存。
 
 同一檔案跨頁依序執行，不同檔案可並行。每次檔案編輯可傳入新的 UUID 作為 `queueId`。相同憑證可另行呼叫 `queued_edit({documentHandle,queueId})`，查看 `ahead` 還有幾個工作，等待中可傳 `cancel:true`。收到 `ALREADY_DISPATCHED`、`NOT_QUEUED` 或查無 ID 時，不能據此重送。

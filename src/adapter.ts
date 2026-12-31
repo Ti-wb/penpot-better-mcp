@@ -19,6 +19,7 @@ export interface DesignAdapter {
   flush(target: DocumentTarget): Promise<CallToolResult>;
   /** Confirm active work without activating another target; retire a lost worker. */
   flushPending(): Promise<void>;
+  preview?(target: DocumentTarget, ids: string[], signal: AbortSignal): Promise<CallToolResult>;
   exportShape(target: DocumentTarget, args: ExportOptions): Promise<CallToolResult>;
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>): Promise<CallToolResult>;
   /** Release bookkeeping after a handle is discarded; does not flush or close. */
