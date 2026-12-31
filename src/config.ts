@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { siteRoot, siteUrl } from './site.js';
 import { resolve } from 'node:path';
 
@@ -14,6 +15,7 @@ export interface Config {
   handleTtlMs: number;
   diagnostics: boolean;
   maxWorkers: number;
+  previewConcurrency: number;
 }
 
 export function loadConfig(env = process.env): Config {
@@ -26,8 +28,12 @@ export function loadConfig(env = process.env): Config {
   if (routing !== 'explicit' && routing !== 'paired') throw new Error('Use explicit or paired MCP routing.');
   const maxWorkers = Number(env.PENPOT_MAX_WORKERS || 2);
   if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 16) throw new Error('PENPOT_MAX_WORKERS must be an integer from 1 to 16');
+  const limit = env.PENPOT_PREVIEW_CONCURRENCY || 'auto';
+  const previewConcurrency = limit === 'auto' ? Math.max(1, Math.min(4, Math.floor(availableParallelism() / maxWorkers))) : Number(limit);
+  if (!Number.isInteger(previewConcurrency) || previewConcurrency < 1 || previewConcurrency > 4)
+    throw new Error('PENPOT_PREVIEW_CONCURRENCY must be auto or an integer from 1 to 4');
   return {
-    baseUrl: base, routing, writeMode,
+    baseUrl: base, routing, writeMode, previewConcurrency,
     storageState: resolve(env.PENPOT_STORAGE_STATE || '.state/session.json'),
     upstreamHttp: env.PENPOT_UPSTREAM_HTTP || 'http://127.0.0.1:14401/mcp',
     upstreamWs: env.PENPOT_UPSTREAM_WS || 'ws://127.0.0.1:14402',

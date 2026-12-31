@@ -89,9 +89,15 @@
 5. 預設 `save:"wait"` 會確認儲存。2.20 外掛在 `deferred` 模式也會等待原生儲存。檢查 `_meta.saveState`，若為 `not_confirmed`，交付前呼叫 `flush_document`。腳本失敗仍可能留下部分修改。
 6. 讀回變更才回報數量，附上編輯器連結。需要渲染圖片時使用 `export_shape`。用 `close_document` 釋放不用的 handle，確認 `browserReleased`、`remainingFileHandles` 與 `remainingHandles`。
 
-## 多 Agent 協作
+## 批次預覽畫板
 
-批次預覽請用編輯權限呼叫 `preview_boards({documentHandle, boardIds, expectedSnapshotId})`，傳入同頁 2 至 10 個不同的畫板 UUID。快照可省略。Gateway 會先確認前面的編輯已儲存，再透過一次外掛工作取得即時預覽，並在前後核對已儲存版本與權限。期間若有其他修改，整批可能失效。第一個文字區塊的 `boards` 依輸入排序，各項含指向 MCP content 的 `image` 索引及圖片尺寸，或個別的 `error`。全數失敗時工具會回報錯誤。輸出為 1 倍 PNG，單邊最多 16,384 像素，整批最多 1,600 萬像素、PNG 合計 8 MiB。請預留 base64 編碼空間，超限時拆批。單張、填圖、SVG 與選取範圍請用 `export_shape`。
+批次預覽請用編輯權限呼叫 `preview_boards({documentHandle, boardIds, expectedSnapshotId})`，傳入同頁 2 至 40 個不同的畫板 UUID。快照可省略。Gateway 會先確認前面的編輯已儲存，再透過一次外掛工作取得即時預覽，並在前後核對已儲存版本與權限。期間若有其他修改，整批可能失效。
+
+第一個文字區塊的 `boards` 依輸入排序，各項含指向 MCP content 的 `image` 索引及圖片尺寸，或個別的 `error`。全數失敗時工具會回報錯誤。
+
+輸出為 1 倍 PNG，單邊最多 16,384 像素，整批最多 1,600 萬像素、PNG 合計 8 MiB。請預留 base64 編碼空間。例如 390 × 844 的手機稿可在像素限制內一次送 40 張，1440 × 960 的桌面稿最多 11 張。共用匯出服務繁忙或接近 45 秒預覽時限時，建議拆小批次。單張、填圖、SVG 與選取範圍請用 `export_shape`。
+
+## 多 Agent 協作
 
 每位 Agent 建議用**獨立憑證**連到同一個 Gateway。不同憑證有各自的 handle 和 Plugin 暫存。共用憑證也會共用暫存。請在 client 保留進度。切頁可保留暫存，關閉該編輯器最後一個 handle、閒置回收、容量回收和復原都可能清空暫存。
 

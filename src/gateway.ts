@@ -1,4 +1,4 @@
-import { previewSchema } from './preview.js';
+import { maxPreviewBoards, previewSchema } from './preview.js';
 import { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
 import { FileQueue, QueueWait, type ExecuteOptions } from './file-queue.js';
@@ -68,7 +68,7 @@ export class Gateway implements GatewayApi {
     if (reader?.changes) {
       this.preview = async (input, signal) => {
         const parsed = previewSchema.safeParse(input);
-        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', 'Use one handle and 2–10 distinct board UUIDs.');
+        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', `Use one handle and 2–${maxPreviewBoards} distinct board UUIDs.`);
         return this.use('preview_boards', parsed.data.documentHandle, e => e.worker.preview(parsed.data, signal));
       };
       this.apply = async (input, signal) => {

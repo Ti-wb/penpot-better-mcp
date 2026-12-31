@@ -4,6 +4,22 @@
 
 The first README chart and table compare two routes through Better MCP (reads on `c603677`, writes on `66a8cd0`) on a local Docker installation of Penpot and official MCP 2.20.0. The browser route uses the official Plugin API in managed Chromium. The direct route reads saved data or submits supported changes to Penpot. Both start signed in with services running. Timings exclude AI inference. We divide plugin time by direct time before rounding for display.
 
+## Batch PNG previews
+
+Warm HTTP MCP calls alternated on local Penpot 2.20.0. Times show **median / slowest**. The previous Plugin script from `3709b14` took up to ten boards per request. The updated script looks up each board directly by ID and handles 40 mobile boards in one request. Both kept the official layout wait and checked version and permissions before and after each batch. The three files had 243, 641 and 969 objects, including Chinese and English text, images and transparency. Every PNG matched the official `export_shape` output in every round.
+
+| Boards | Rounds | Previous · s | Updated · s | Median speedup |
+|---|---:|---:|---:|---:|
+| 10 mobile (390 × 844) | 6 | 1.246 / 1.278 | 0.844 / 0.855 | 1.48× |
+| 10 desktop (1440 × 960) | 4 | 4.813 / 4.859 | 3.793 / 3.880 | 1.27× |
+| 40 mobile (390 × 844) | 4 | 10.977 / 11.039 | 2.388 / 2.491 | 4.60× |
+
+Six CPUs and two browser slots gave `auto` a limit of three simultaneous exports per batch. On this 2.20 Chromium setup with SwiftShader, most gains came from avoiding tree scans and combining requests. In a separate serial run with the updated code, 40 boards took a median of 4.085 s in four batches and 2.495 s in one batch (four runs each). Median CPU time for 40 boards dropped from 17.4 to 7.3 seconds with the new auto setting, counting only the Node process and its Chromium subprocesses. Peak summed RSS was 2,407 MiB before and 2,400 MiB after. Sampling every 80 ms can miss short spikes and count shared pages twice.
+
+On 2.18.6 the exporter could overlap work. Ten 390 × 844 boards with rectangles and text took a median of 26.483 s with the previous script, 10.378 s on `auto` and 8.691 s with four simultaneous exports. These timings cover the gateway call with a warm editor, two runs per setting. Slowest times were 26.775, 10.422 and 8.755 s respectively. All 60 PNGs matched the official exports. A shared exporter may need a lower [concurrency limit](linux.md).
+
+Run `npm run test:preview -- --benchmark` on the [isolated fixture](testing.md) to compare local concurrency settings with 40 simpler boards and check official output each time. Results depend on the rendering engine, design and exporter load.
+
 ## Saved reads and live editor scans
 
 On an isolated Penpot 2.20.0 instance, `npm run test:reads` compared 3,000 rectangles with matching IDs, names, coordinates and dimensions, in batches of 1,000. Cold scans ran once per path inside a running gateway. Only the Plugin path launches an editor. Warm scans alternated for 12 samples each. With that sample count the 95th percentile equals the slowest sample.

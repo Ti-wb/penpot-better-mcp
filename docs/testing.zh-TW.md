@@ -34,7 +34,7 @@ npm run test:reads
 | `npm run test:setup` | 空目錄繁中精靈、密碼登入、重跑設定、單一服務鎖、共享 stdio、私有設定匯出、官方服務離線、真實試讀、撤權、定位中斷的文件與升級回退 |
 | `npm run test:acceptance` | 建置、stdio、PNG、四組 client 共用憑證、跨檔並行、獨立憑證隔離、派送前版本衝突與排他管理 |
 | `npm run test:editor` | 多 session、舊連線晚到、原生儲存等待、拒絕、導航、頁面和 PNG／SVG。模擬後端拒絕回應以驗證真實外掛的回滾通知 |
-| `npm run test:preview` | 在本機測試站逐一比對十張畫板的批次 PNG 與官方匯出，確認缺少畫板和版本衝突時的處理 |
+| `npm run test:preview` | 在本機測試站比對 40 張含文字與透明背景的批次 PNG 和官方匯出，驗證順序、缺少畫板、版本衝突與修改後立即預覽。加上 `-- --benchmark` 可在同一快照交錯測量並行數 1、2、4 和目前設定值 |
 | `npm run test:save-race` | 第一筆儲存未完成時再次修改，關閉 Chromium 後讀回核對。另模擬 SDK 逾時，驗證部分儲存與人工復原。限本機測試站。舊版相容性套件也涵蓋儲存競態 |
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
 | `npm run test:reads` | 團隊與專案清單、條件讀取、3,000 圖形同欄位比較、第二頁、局部讀取與寫後可見性 |

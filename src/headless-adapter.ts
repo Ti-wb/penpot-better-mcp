@@ -687,7 +687,8 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
   async preview(target: DocumentTarget, ids: string[], signal: AbortSignal) {
     await this.prepareExecution(target);
     if (signal.aborted) throw new GatewayError('CANCELLED', 'Preview cancelled before export.');
-    const result = await this.checkedCall(target, previewCode(ids, target.pageId!), 'page', {previewSignal:signal});
+    const code = previewCode(ids, target.pageId!, this.config.previewConcurrency);
+    const result = await this.checkedCall(target, code, 'page', {previewSignal:signal});
     this.assertCertain(target);
     return result;
   }

@@ -7,11 +7,12 @@ import { GatewayError } from './errors.js';
 import { checkPng } from './png.js';
 import { readSignal } from './read-retry.js';
 
+export const maxPreviewBoards = 40;
 const maxPixels = 16_000_000, maxSide = 16_384, maxBytes = 8 * 1024 * 1024;
 const uuid = z.string().uuid().toLowerCase();
 export const previewSchema = z.strictObject({
   documentHandle: uuid,
-  boardIds: z.array(uuid).min(2).max(10).refine(ids => new Set(ids).size === ids.length, 'Use distinct board IDs.'),
+  boardIds: z.array(uuid).min(2).max(maxPreviewBoards).refine(ids => new Set(ids).size === ids.length, 'Use distinct board IDs.'),
   expectedSnapshotId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type PreviewInput = z.input<typeof previewSchema>;
@@ -38,11 +39,13 @@ function plan(snapshot: Snapshot, ids: string[]) {
 }
 
 // Fixed Plugin code. No user JavaScript, external renderer or filesystem output.
-// The sandbox lacks btoa. Encode here so the relay carries compact strings
-// instead of a JSON number for each byte. Wait for layout once per batch.
-export function previewCode(ids: string[], pageId: string) {
+// Keep the official layout wait for the first group. Return compact base64, using
+// a local encoder on older Chromium / Plugin combinations.
+export function previewCode(ids: string[], pageId: string, concurrency = 1) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw new RangeError('Invalid preview concurrency');
   return `
 const encode = bytes => {
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let s = '';
   for (let i = 0; i < bytes.length; i += 3) {
@@ -52,33 +55,49 @@ const encode = bytes => {
   }
   return s;
 };
-const items = [], page = ${JSON.stringify(pageId)};
+const items = [], page = ${JSON.stringify(pageId)}, ids = ${JSON.stringify(ids)}, limit = ${concurrency};
 let first = true, total = 0, pixels = 0;
-for (const id of ${JSON.stringify(ids)}) {
-  if (penpot.currentPage?.id !== page) return null;
+const render = async id => {
   try {
-    const shape = penpotUtils.findShapeById(id);
-    if (!shape || shape.id !== id || shape.type !== 'board') { items.push({id,error:'NOT_BOARD'}); continue; }
+    // The utility walks the shape tree. Page lookup avoids one scan per board.
+    const current = penpot.currentPage;
+    const shape = typeof current.getShapeById === 'function' ? current.getShapeById(id) : penpotUtils.findShapeById(id);
+    if (!shape || shape.id !== id || shape.type !== 'board') return {id,error:'NOT_BOARD'};
     const w = Math.ceil(shape.width), h = Math.ceil(shape.height);
-    if (!(w > 0 && h > 0 && w <= ${maxSide} && h <= ${maxSide} && pixels+w*h <= ${maxPixels})) {
-      items.push({id,error:'BOARD_TOO_LARGE'}); continue;
-    }
+    if (!(w > 0 && h > 0 && w <= ${maxSide} && h <= ${maxSide} && pixels+w*h <= ${maxPixels}))
+      return {id,error:'BOARD_TOO_LARGE'};
+    // Reserve pixels synchronously in input order, before the first await.
     pixels += w*h;
     const bytes = first ? await penpotUtils.exportImage(shape,'shape',false) : await shape.export({type:'png'});
     first = false;
-    if (!bytes?.length || bytes[0] !== 137) { items.push({id,error:'INVALID_IMAGE'}); continue; }
+    if (!bytes?.length || bytes[0] !== 137) return {id,error:'INVALID_IMAGE'};
+    if (bytes.length > ${maxBytes}) return {id,error:'RESPONSE_TOO_LARGE'};
+    return {id,bytes};
+  } catch { return {id,error:'EXPORT_FAILED'}; }
+};
+for (let start = 0; start < ids.length; start += limit) {
+  if (penpot.currentPage?.id !== page) return null;
+  // Join the whole group, including failures. Fast exports must not consume
+  // the byte budget ahead of earlier boards or change their image indexes.
+  const group = await Promise.all(ids.slice(start, start + limit).map(render));
+  if (penpot.currentPage?.id !== page) return null;
+  for (const item of group) {
+    if (item.error) { items.push(item); continue; }
+    const {id,bytes} = item;
     if (total + bytes.length > ${maxBytes}) { items.push({id,error:'RESPONSE_TOO_LARGE'}); continue; }
-    total += bytes.length;
-    items.push({id,data:encode(bytes)});
-  } catch { items.push({id,error:'EXPORT_FAILED'}); }
+    try {
+      items.push({id,data:encode(bytes)});
+      total += bytes.length;
+    } catch { items.push({id,error:'EXPORT_FAILED'}); }
+  }
 }
-return penpot.currentPage?.id === page ? items : null;`;
+return items;`;
 }
 
 const exported = z.array(z.union([
   z.strictObject({id:uuid, error:z.enum(['NOT_BOARD','BOARD_TOO_LARGE','INVALID_IMAGE','RESPONSE_TOO_LARGE','EXPORT_FAILED'])}),
   z.strictObject({id:uuid, data:z.string().min(4).max(4 * Math.ceil(maxBytes / 3))}),
-])).max(10);
+])).max(maxPreviewBoards);
 
 function images(result: CallToolResult, requested: Item[]) {
   const failed = () => new GatewayError('PREVIEW_FAILED', 'The plugin did not return the requested boards. Check the active page and try a smaller batch.');

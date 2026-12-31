@@ -89,9 +89,15 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 5. Default `save:"wait"` requests confirmation. The 2.20 Plugin waits for native saving even in `deferred` mode. Check `_meta.saveState`. If it is `not_confirmed`, use `flush_document` before handoff. Even a failed script can partially change the file.
 6. Read back changed values before reporting a change count and include the workspace link. Use `export_shape` for rendered images. Close unused handles with `close_document` and check `browserReleased`, `remainingFileHandles` and `remainingHandles`.
 
-## Concurrent work
+## Batch board previews
 
-For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 2–10 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one live Plugin task. Concurrent changes can invalidate the entire response. The first text block lists `boards` in input order. Each has an `image` index into MCP content plus pixel dimensions, or an individual `error`. If every board fails the tool returns an error. Output is 1× PNG with limits of 16,384 pixels per side, 16 million pixels and 8 MiB of PNGs in total. Allow for base64 overhead. Split large requests. Use `export_shape` for single images, fills, SVG or selection.
+For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 2–40 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one live Plugin task. Concurrent changes can invalidate the entire response.
+
+The first text block lists `boards` in input order. Each has an `image` index into MCP content plus pixel dimensions, or an individual `error`. If every board fails the tool returns an error.
+
+Output is 1× PNG with limits of 16,384 pixels per side, 16 million pixels and 8 MiB of PNGs in total. Allow for base64 overhead. Split large requests, especially on a shared exporter or if the 45-second preview deadline is tight. For example, 40 mobile boards at 390 × 844 fit the pixel budget. Only 11 desktop boards at 1440 × 960 fit. Use `export_shape` for single images, fills, SVG or selection.
+
+## Concurrent work
 
 All agents should use the same gateway with **separate credentials**. Each credential has its own handles and Plugin storage. Agents sharing one credential also share storage. Keep progress client-side. Switching pages retains storage, while closing the last handle for that editor, idle reclamation, eviction and recovery can clear it.
 

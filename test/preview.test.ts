@@ -7,6 +7,7 @@ import type { DesignAdapter } from '../src/adapter.js';
 import { Gateway } from '../src/gateway.js';
 import { createHttpApp } from '../src/http.js';
 import { clientContext } from '../src/access.js';
+import { loadConfig } from '../src/config.js';
 import { GatewayError } from '../src/errors.js';
 import { rootId, type Snapshot } from '../src/changes.js';
 import { previewCode, previewSchema } from '../src/preview.js';
@@ -44,7 +45,7 @@ async function fixture(t:test.TestContext) {
 
 test('preview validates IDs and pixel budgets before dispatch and respects credential isolation',async t => {
   const {gateway:g,input,snapshot,log} = await fixture(t);
-  for (const boardIds of [ids.slice(1),[ids[0],ids[0].toUpperCase()],Array.from({length:11},()=>randomUUID())])
+  for (const boardIds of [ids.slice(1),[ids[0],ids[0].toUpperCase()],Array.from({length:41},()=>randomUUID())])
     await assert.rejects(g.preview!({...input,boardIds}), {code:'INVALID_PREVIEW'});
   assert(!previewSchema.safeParse({...input,scale:3}).success);
   await assert.rejects(clientContext.run('other',()=>g.preview!(input)), {code:'UNKNOWN_DOCUMENT'});
@@ -87,8 +88,79 @@ test('preview never mislabels corrupt or reordered images and drops cancelled ou
   await assert.rejects(g.preview!(input,controller.signal),{code:'CANCELLED'});
 });
 
+test('preview concurrency is bounded independently of the number of browser workers', () => {
+  const auto = loadConfig({}).previewConcurrency;
+  assert(auto >= 1 && auto <= 4);
+  assert(loadConfig({PENPOT_MAX_WORKERS:'16'}).previewConcurrency <= auto);
+  for (const n of [1,2,3,4])
+    assert.equal(loadConfig({PENPOT_PREVIEW_CONCURRENCY:String(n)}).previewConcurrency,n);
+  for (const value of ['0','-1','5','2.5','NaN','unlimited'])
+    assert.throws(() => loadConfig({PENPOT_PREVIEW_CONCURRENCY:value}), /PREVIEW_CONCURRENCY/);
+});
+
+function plugin(boards:string[], concurrency:number) {
+  return new Function('penpot','penpotUtils','return (async()=>{'+previewCode(boards,pageId,concurrency)+'})()');
+}
+
+test('40 boards share one task with bounded parallel exports, ordered partial results and one layout wait per first-group board',async () => {
+  const boards:string[] = Array.from({length:40},()=>randomUUID());
+  assert(previewSchema.safeParse({documentHandle:randomUUID(),boardIds:boards}).success);
+  let active = 0, peak = 0, waits = 0, lookups = 0;
+  const currentPage = {id:pageId,getShapeById(id:string) {
+    lookups++;
+    const i = boards.indexOf(id);
+    return {id,type:'board',width:40,height:30,export:async () => {
+      active++;
+      peak = Math.max(active,peak);
+      if (i%4 === 0) await new Promise(resolve=>setImmediate(resolve));
+      else await Promise.resolve();
+      active--;
+      if (i === 2) throw Error('one failed export');
+      return Uint8Array.of(137,i);
+    }};
+  }};
+  const items = await plugin(boards,4)({currentPage},{
+    exportImage:(s:{export:()=>Promise<Uint8Array>}) => { waits++; return s.export(); },
+  });
+  assert.deepEqual({active,peak,waits,lookups},{active:0,peak:4,waits:4,lookups:40});
+  assert.deepEqual(items, boards.map((id,i) => i===2 ? {id,error:'EXPORT_FAILED'} : {id,data:Buffer.from([137,i]).toString('base64')}));
+});
+
+test('a faster later board cannot consume the earlier PNG byte budget',async () => {
+  const run = plugin(ids,2);
+  const first = Object.assign(new Uint8Array(8*1024*1024),{toBase64:()=>png});
+  first[0]=137;
+  const result = await run({currentPage:{id:pageId}},{
+    findShapeById:(id:string)=>({id,type:'board',width:64,height:36}),
+    exportImage:async ({id}:{id:string})=>{
+      if (id !== ids[0]) return Uint8Array.of(137,4);
+      await new Promise(resolve=>setImmediate(resolve));
+      return first;
+    },
+  });
+  assert.deepEqual(result,[{id:ids[0],data:png},{id:ids[1],error:'RESPONSE_TOO_LARGE'}]);
+});
+
+test('a page switch drains the active group and prevents further exports',async () => {
+  const currentPage = {id:pageId};
+  let finished = 0;
+  const result = await plugin([...ids,randomUUID()],2)({currentPage},{
+    findShapeById:(id:string)=>({id,type:'board',width:64,height:36}),
+    exportImage:async ({id}:{id:string})=>{
+      if (id === ids[0]) {
+        await Promise.resolve();
+        currentPage.id = randomUUID();
+      } else await new Promise(resolve=>setImmediate(resolve));
+      finished++;
+      return Uint8Array.of(137,4);
+    },
+  });
+  assert.equal(result,null);
+  assert.equal(finished,2);
+});
+
 test('fixed plugin script bounds actual bytes, isolates failures and waits once',async () => {
-  const run = new Function('penpot','penpotUtils','return (async()=>{'+previewCode(ids,pageId)+'})()');
+  const run = plugin(ids,1);
   let waits = 0;
   const utils = {
     findShapeById:(id:string) => ({id,type:'board',width:64,height:36,export:async()=>{throw Error('unavailable');}}),

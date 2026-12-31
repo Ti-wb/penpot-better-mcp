@@ -143,10 +143,14 @@ try {
   const exported = await gateway.export(reopened, { shapeId: shape, format: 'png' });
   assert.equal(exported.content[0].type, 'image');
   const boards = data(await gateway.execute(reopened,
-    'return [0,1].map(i=>{const b=penpot.createBoard();b.resize(64,36);b.x=i*100;return b.id;});')).result;
+    'return [0,1,2,3].map(i=>{const b=penpot.createBoard();b.resize(64+i,36);b.x=i*100;return b.id;});')).result;
   const preview = await gateway.preview!({documentHandle:reopened, boardIds:boards});
-  assert(!preview.isError && preview.content.filter(item => item.type==='image').length === 2);
-  console.log('PASS two-board live preview');
+  assert(!preview.isError && preview.content.length === boards.length+1);
+  for (const [i, shapeId] of boards.entries()) {
+    const single = await gateway.export(reopened, {shapeId,format:'png'});
+    assert.deepEqual(preview.content[i+1],single.content.find(item => item.type==='image'));
+  }
+  console.log('PASS four ordered preview PNGs identical to the official exports');
   const renamed = await gateway.apply!({ url, mode: 'browser', operations: [{ type: 'rename', id: shape, name: 'Renamed' }] });
   assert.equal(renamed.route, 'browser');
   assert.equal(data(await gateway.read(url, { view: 'shapes', shapeIds: [shape] })).shapes[0].name, 'Renamed');

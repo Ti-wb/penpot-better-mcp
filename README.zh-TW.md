@@ -128,7 +128,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `open_document`、`inspect_document`、`open_page` | 依連結開啟背景編輯器、查看能力、切換到指定頁面 |
 | `high_level_overview`、`penpot_api_info` | 查詢官方 Plugin API 用法 |
 | `execute_code`、`queued_edit` | 執行受信任的外掛腳本、查詢或取消還在等待的工作 |
-| `preview_boards` | 一次預覽同一個已開啟頁面的 2 至 10 張畫板，依序回傳 PNG |
+| `preview_boards` | 一次預覽同一個已開啟頁面的 2 至 40 張畫板，依序回傳 PNG |
 | `export_shape` | 用文件連結讀取已儲存的 PNG 原始填圖，或用編輯器 handle 匯出成圖、SVG 和即時填圖 |
 | `flush_document`、`close_document` | 確認儲存、釋放不再使用的文件連線 |
 
@@ -136,7 +136,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 
 - **一個站點、一個帳號。** 每個安裝目錄對應一個 Penpot 帳號。建議為每個 Agent 建立獨立憑證，分開文件 handle 與外掛暫存。這些憑證共用帳號的檔案權限，無法隔離租戶。
 - **同檔排隊，跨檔並行。** 所有 `./setup connect` 和 HTTP 連線共用排程器。同一份檔案即使跨頁也會依序處理。排程保護單次呼叫，無法鎖住從讀取、思考到寫入的整段流程。
-- **控制主機負載。** 預設最多兩個常駐瀏覽器，閒置十分鐘後回收。小型主機可設 `PENPOT_MAX_WORKERS=1`。大型設計仍需預留足夠記憶體。
+- **控制主機負載。** 預設最多兩個常駐瀏覽器，閒置十分鐘後回收。小型主機可設 `PENPOT_MAX_WORKERS=1`。大型設計仍需預留足夠記憶體。批次預覽沿用同一個瀏覽器，`PENPOT_PREVIEW_CONCURRENCY=auto` 允許同時匯出 1 至 4 張。共用匯出服務負載較高時可設為 `1`。
 
 ## 連線管理與維護
 

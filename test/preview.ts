@@ -11,6 +11,7 @@ import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { createHttpApp } from '../src/http.js';
 import { body, data, loadFixture } from './support.js';
 
+const count = 40;
 const {config,targets} = await loadFixture({localOnly:true});
 const url = targets.files[0].url, token = randomUUID();
 const gateway = new Gateway(() => new HeadlessAdapter(config), targets.base, 600_000, undefined, 1, new BackendReader(config));
@@ -27,13 +28,14 @@ try {
   documentHandle = data(await call('open_document',{url})).documentHandle;
   const old = data(await call('read_document',{url})).snapshotId;
   ids = data(await call('execute_code', {documentHandle, save:'deferred', code:`
-    return Array.from({length:10},(_,i)=>{
-      const b=penpot.createBoard(); b.resize(390,844); b.x=i*440;
-      b.fills=[{fillColor:i%2?'#663399':'#00AAAA',fillOpacity:1}];
-      const r=penpot.createRectangle(); r.resize(100,40);r.x=b.x+10+i;r.y=50;b.appendChild(r);
+    return Array.from({length:${count}},(_,i)=>{
+      const b=penpot.createBoard(); b.resize(390,844); b.x=i%8*440; b.y=Math.floor(i/8)*900;
+      b.fills=i%5===0 ? [] : [{fillColor:i%2?'#663399':'#00AAAA',fillOpacity:1}];
+      const r=penpot.createRectangle(); r.resize(100,40);r.x=b.x+10+i;r.y=b.y+50;b.appendChild(r);
+      const t=penpot.createText("Preview 預覽 "+i);t.x=b.x+12;t.y=b.y+100;b.appendChild(t);
       return b.id;
     });`})).result;
-  assert.equal(ids.length,10);
+  assert.equal(ids.length,count);
   const preview = (boardIds:string[], expectedSnapshotId?:string) => call('preview_boards',{documentHandle,boardIds,expectedSnapshotId});
   assert.equal(body(await preview(ids,old)).code,'SNAPSHOT_CHANGED');
   const version = data(await call('read_document',{url})).snapshotId;
@@ -42,7 +44,7 @@ try {
   const batchMs = Math.round(performance.now()-start);
   const {boards,snapshotId} = data(batch);
   assert.equal(snapshotId,version);
-  assert.equal(batch.content.length,11);
+  assert.equal(batch.content.length,count+1);
   const seq = performance.now();
   for (const [n,shapeId] of ids.entries()) {
     const single = await call('export_shape',{documentHandle,shapeId,format:'png'});
@@ -51,14 +53,40 @@ try {
     assert(image?.type === 'image');
     assert.deepEqual(batch.content[n+1],image);
   }
-  console.log('PASS 10 PNGs identical to official exports', {batchMs, sequentialMs: Math.round(performance.now()-seq)});
+  console.log('PASS', count, 'PNGs identical to official exports', {batchMs, sequentialMs: Math.round(performance.now()-seq), concurrency:config.previewConcurrency});
+  if (process.argv.includes('--benchmark')) {
+    // The same live editor, verified snapshot and official reference for each run.
+    const initial = config.previewConcurrency;
+    const settings = [...new Set([1,2,4,initial])];
+    try {
+      for (let round=0; round<settings.length; round++) {
+        for (const concurrency of [...settings.slice(round), ...settings.slice(0,round)]) {
+          config.previewConcurrency = concurrency;
+          const start = performance.now();
+          const sample = await preview(ids,version);
+          const ms = Math.round(performance.now()-start);
+          assert.deepEqual(sample.content,batch.content);
+          console.log({round:round+1,concurrency,ms});
+        }
+      }
+    } finally { config.previewConcurrency = initial; }
+  }
   const mixed = await preview([ids[1],randomUUID(),ids[0]]);
   assert.equal(data(mixed).boards[1].error,'BOARD_NOT_FOUND');
   assert.deepEqual(mixed.content.slice(1), [batch.content[2],batch.content[1]]);
   console.log('PASS stale versions rejected, missing boards isolated, image order preserved');
+  const last = ids[count-1];
+  data(await call('execute_code',{documentHandle,code:
+    'penpot.currentPage.getShapeById('+JSON.stringify(last)+').fills=[{fillColor:"#EE7044",fillOpacity:1}];return true;'}));
+  const edited = await preview([last,ids[0]]);
+  const updated = await call('export_shape',{documentHandle,shapeId:last,format:'png'});
+  assert.notDeepEqual(edited.content[1],batch.content[count]);
+  assert.deepEqual(edited.content[1],updated.content.find(i=>i.type==='image'));
+  assert.deepEqual(edited.content[2],batch.content[1]);
+  console.log('PASS immediate preview after editing matches the new official PNG');
 } finally {
   try {
     if (ids.length) data(await call('execute_code',{documentHandle,code:
-      'for(const id of '+JSON.stringify(ids)+') penpotUtils.findShapeById(id)?.remove();return true;'}));
+      'for(const id of '+JSON.stringify(ids)+') penpot.currentPage.getShapeById(id)?.remove();return true;'}));
   } finally { await client.close(); server.close(); await gateway.shutdown(); }
 }

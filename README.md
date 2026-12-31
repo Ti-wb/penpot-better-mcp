@@ -128,7 +128,7 @@ Read-only connections have access to the first three tools. All other tools, inc
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |
 | `high_level_overview`, `penpot_api_info` | Look up official Plugin API usage |
 | `execute_code`, `queued_edit` | Run trusted Plugin JavaScript or inspect and cancel waiting work |
-| `preview_boards` | Preview 2–10 boards from an open page as ordered PNGs in one call |
+| `preview_boards` | Preview 2–40 boards from an open page as ordered PNGs in one call |
 | `export_shape` | Fetch a saved PNG fill by URL, or use a live handle for rendered PNG, SVG and fill export |
 | `flush_document`, `close_document` | Confirm saving and release unused handles |
 
@@ -136,7 +136,7 @@ Read-only connections have access to the first three tools. All other tools, inc
 
 - **One site and one Penpot login per installation.** Give each agent a separate credential to isolate document handles and plugin storage. Credentials share the account’s file permissions and provide no tenant isolation.
 - **One queue per file.** All `./setup connect` and HTTP clients share the scheduler. Calls on the same file run in order across all pages. Different files can run in parallel. The queue protects one call at a time. The file can still change while an agent plans its next edit.
-- **Server resources.** By default, two browsers can stay resident and idle browsers close after ten minutes. Try `PENPOT_MAX_WORKERS=1` on small hosts. Allow memory headroom for large files.
+- **Server resources.** By default, two browsers can stay resident and idle browsers close after ten minutes. Try `PENPOT_MAX_WORKERS=1` on small hosts and allow memory headroom for large files. Batch previews use the same browser. `PENPOT_PREVIEW_CONCURRENCY=auto` allows 1–4 exports at a time. Set it to `1` to reduce load on a shared exporter.
 
 ## Connections and maintenance
 
