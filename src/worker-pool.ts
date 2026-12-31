@@ -6,6 +6,7 @@ import { GatewayError } from './errors.js';
 export interface WorkerScheduler {
   readonly id: string;
   run<T>(operation: Operation, task: () => Promise<T>, wait?: QueueWait): Promise<T>;
+  checkRestart(): void;
   close(task: () => Promise<void>): Promise<void>;
   closed(): void;
 }
@@ -17,6 +18,9 @@ interface Waiter { slot: Slot; resolve: () => void; reject: (error: unknown) => 
 function lowMemory() {
   const available=process.availableMemory();
   return available < 512 * 1024 * 1024;
+}
+function memoryPressure() {
+  return new GatewayError('MEMORY_PRESSURE','Insufficient memory to start an editor. Saved reads remain available. Close idle editors or free memory before retrying.');
 }
 
 /** Bounds resident browsers, not logical handles. Busy workers are never evicted. */
@@ -33,6 +37,8 @@ export class WorkerPool {
     const slot: Slot = { id: randomUUID(), busy: false, used: 0, close, hasResources };
     return {
       id: slot.id,
+      // An in-place restart keeps the slot busy. Never wait to reacquire it.
+      checkRestart: () => { if (this.pressure()) throw memoryPressure(); },
       run: async <T>(operation: Operation, task: () => Promise<T>, wait?: QueueWait) => {
         // Saved reads and closing evicted handles need no new browser slot.
         // Resident workers still acquire their slot to exclude concurrent eviction.
@@ -127,7 +133,7 @@ export class WorkerPool {
       }
       this.waiters.splice(i, 1);
       if (underPressure) {
-        waiter.reject(new GatewayError('MEMORY_PRESSURE','Insufficient memory to start an editor. Saved reads remain available. Close idle editors or free memory before retrying.'));
+        waiter.reject(memoryPressure());
         continue;
       }
       waiter.reject(new GatewayError('WORKER_CAPACITY', 'Other files have unconfirmed saves and cannot be reclaimed. Flush or resolve those files before opening another one.'));

@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import type { DesignAdapter } from '../src/adapter.js';
+import type { SavedDocumentReader } from '../src/backend-reader.js';
 import { Gateway } from '../src/gateway.js';
 import { GatewayError } from '../src/errors.js';
 import { Diagnostics } from '../src/diagnostics.js';
@@ -44,7 +45,7 @@ test('cancelling a queued create_file frees management access without stopping a
   }
 });
 
-function fixture(limit = 2, idleMs = 600_000, queueTimeoutMs?: number) {
+function fixture(limit = 2, idleMs = 600_000, queueTimeoutMs?: number, reader?: SavedDocumentReader) {
   const live = new Set<string>(), adapters = new Map<string, DesignAdapter>();
   const counts = new Map<string, number>(), generations = new Map<string, number>(), executions: string[] = [];
   const events: Record<string, unknown>[] = [];
@@ -69,35 +70,88 @@ function fixture(limit = 2, idleMs = 600_000, queueTimeoutMs?: number) {
       release: () => {}, close: async () => { assert(!busy, 'reclaimed active code'); resident = false; live.delete(file); },
     };
     adapters.set(file, adapter); return adapter;
-  }, base, idleMs, new Diagnostics(e => events.push(e)), limit, undefined, undefined, { queueTimeoutMs });
+  }, base, idleMs, new Diagnostics(e => events.push(e)), limit, reader, undefined, { queueTimeoutMs });
   return {gateway, live, adapters, counts, generations, executions, events, peak: () => peak};
 }
 
-test('stall recovery preserves handles and the browser slot, and stops on an unconfirmed save', async t => {
-  const f = fixture(1), g = f.gateway;
+async function stalledFixture(t: test.TestContext, idleMs?: number) {
+  const snapshotId = 'a'.repeat(64);
+  const f = fixture(1, idleMs, undefined, {clear() {}, read:async()=>({
+    content:[{type:'text',text:JSON.stringify({snapshotId})}],
+  })});
+  const g = f.gateway;
+  t.after(() => g.shutdown());
   const a = (await g.open(url(1))).documentHandle!;
   const b = (await g.openPage(a, id(2))).documentHandle!;
-  const adapter = f.adapters.get(id(1))!, close = adapter.close;
-  t.after(async () => { adapter.close = close; await g.shutdown(); });
-  await g.execute(a, 'increment', 'deferred');
-  let stalled = true, blocked = true;
-  Object.defineProperty(adapter, 'stalled', {get:()=>stalled});
+  const adapter = f.adapters.get(id(1))!, close = adapter.close, execute = adapter.execute;
+  adapter.execute = async (...args) => {
+    // The stall happened during preparation, not in the final result.
+    Object.assign(adapter,{stalled:true,execute});
+    return execute(...args);
+  };
   adapter.close = async discard => {
     assert(!discard);
-    if (blocked) throw new GatewayError('SAVE_UNCONFIRMED','blocked',true);
     await close();
-    stalled = false;
+    Object.assign(adapter,{stalled:false});
   };
+  assert.equal((await g.execute(a,'increment','deferred'))._meta?.editorStalled,true);
+  return { ...f, g, a, b, adapter, snapshotId };
+}
+
+test('direct, LRU and idle stall retirement notify once and preserve page handles', async t => {
+  for (const mode of ['direct','eviction','idle']) {
+    const f = await stalledFixture(t, mode === 'idle' ? 20 : undefined);
+    const {g,a,b} = f;
+    if (mode === 'eviction') await g.open(url(2));
+    if (mode === 'idle') {
+      for (let i=0; i<100 && f.live.size; i++) await delay(10);
+      assert.equal(f.live.size,0);
+    }
+    await g.inspect(b);
+    assert.equal((await g.execute(b,'increment'))._meta?.pluginStorageReset,true);
+    assert.equal((await g.execute(a,'increment'))._meta?.pluginStorageReset,undefined);
+    assert.equal(f.generations.get(id(1)),2);
+    assert.equal(f.peak(),1);
+    assert.equal(f.events.filter(e=>e.event==='editor_recycled' && e.reason==='slow_start').length,1);
+  }
+});
+
+test('failed stall retirement holds the file until review and then invalidates old handles', async t => {
+  const f = await stalledFixture(t);
+  const {g,a,b,adapter,snapshotId} = f;
+  const close = adapter.close;
+  adapter.close = async () => { throw new GatewayError('SAVE_UNCONFIRMED','blocked',true); };
   await assert.rejects(g.execute(b, 'not dispatched'), {code:'SAVE_UNCONFIRMED'});
-  assert.equal(f.executions.length, 1);
+  adapter.close = close;
+  await assert.rejects(g.execute(a,'retry'),{code:'RECOVERY_REQUIRED'});
+  assert.equal(f.executions.length,1);
   assert(f.live.has(id(1)));
-  blocked = false;
-  const next = await g.execute(b, 'increment');
-  assert.equal(next._meta?.pluginStorageReset, true);
-  assert.equal((await g.execute(a, 'increment'))._meta?.pluginStorageReset, undefined);
-  assert.equal(f.generations.get(id(1)), 2);
-  assert.equal(f.peak(), 1);
-  assert.equal(f.events.filter(e=>e.event==='editor_recycled' && e.reason==='slow_start').length, 1);
+  const read = await g.read(url(1));
+  assert.equal(read._meta?.unsavedEdits,true);
+  await g.acknowledge(url(1),(read._meta?.recovery as {id:string}).id,snapshotId);
+  for (const handle of [a,b]) await assert.rejects(g.inspect(handle),{code:'UNKNOWN_DOCUMENT'});
+  assert.equal(f.live.size,0);
+});
+
+test('a stalled restart checks memory after retirement and frees an empty slot on refusal', async t => {
+  let pressure = false;
+  t.mock.method(process,'availableMemory',()=>pressure ? 0 : 1024**3);
+  for (const relieved of [false,true]) {
+    const f = await stalledFixture(t);
+    const {g,adapter,b} = f;
+    const close = adapter.close;
+    adapter.close = async () => { await close(); if (relieved) pressure = false; };
+    pressure = true;
+    if (!relieved) {
+      await assert.rejects(g.execute(b,'not dispatched'),{code:'MEMORY_PRESSURE'});
+      assert.equal(g['pool'].residentCount,0);
+      assert.equal(f.executions.length,1);
+      assert.equal((await g.pendingReviews()).count,0);
+      pressure = false;
+    }
+    assert.equal((await g.execute(b,'increment'))._meta?.pluginStorageReset,true);
+    assert.equal(f.generations.get(id(1)),2);
+  }
 });
 
 test('distinct files overlap; aliases of one file share one queue, adapter and page handles', {timeout: 5000}, async () => {

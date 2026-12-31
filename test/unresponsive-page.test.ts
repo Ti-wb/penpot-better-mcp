@@ -156,17 +156,32 @@ test('a lost native save probe keeps the original editor and limits retries with
   assert(limits[3] > 3000);
 });
 
-test('a stalled context does not prevent forced browser and client cleanup', async t => {
+test('a stalled context does not prevent saved or forced browser and client cleanup', async t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
-  const adapter = adapterWith({page: {isClosed: () => false}});
-  const closed: string[] = [];
-  Object.assign(adapter, {
-    context: {close: never},
-    browser: {close: async () => { closed.push('browser'); }},
-    client: {close: async () => { closed.push('client'); }},
-  });
-  assert.deepEqual(await settle(t, adapter.close(true)), {value: undefined});
-  assert.deepEqual(closed, ['browser', 'client']);
+  for (const force of [false,true]) {
+    const adapter = adapterWith({nativeSave:true,stalled:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
+    const closed: string[] = [];
+    Object.assign(adapter, {
+      context: {close: never},
+      browser: {isConnected:()=>true,close:async () => { closed.push('browser'); }},
+      client: {close:async () => { closed.push('client'); }},
+    });
+    assert.deepEqual(await settle(t, adapter.close(force)), {value: undefined});
+    assert.deepEqual(closed, ['browser', 'client']);
+    assert(!adapter.hasResources);
+  }
+});
+
+test('a browser still connected after cleanup timeout remains owned until close succeeds', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const adapter = adapterWith({nativeSave:true,stalled:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
+  Object.assign(adapter,{browser:{isConnected:()=>true,close:never}});
+  const {error} = await settle(t,adapter.close());
+  assert(error instanceof GatewayError && error.code === 'BROWSER_CLOSE_FAILED');
+  assert(adapter.hasResources);
+  adapter['browser']!.close = async () => {};
+  await adapter.close();
+  assert(!adapter.hasResources);
 });
 
 test('legacy save checks notice late buffers even after a clean flush and ignore time spent frozen', async t => {

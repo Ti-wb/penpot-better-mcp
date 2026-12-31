@@ -136,8 +136,13 @@ test('HTTP requires bearer auth, rejects browser origins and serves a real MCP c
     const result = await client.callTool({name:'open_document',arguments:{url}});
     assert(!result.isError);
     const opened = JSON.parse((result.content as {text: string}[])[0].text);
+    adapter.openPage = async () => { Object.assign(adapter,{stalled:true}); return ok; };
+    adapter.close = async () => { Object.assign(adapter,{stalled:false}); };
     const selected = await client.callTool({name:'open_page',arguments:{documentHandle:opened.documentHandle,pageId:page}});
     assert(!selected.isError);
+    assert.deepEqual(selected._meta,{editorStalled:true});
+    const next = await client.callTool({name:'execute_code',arguments:{documentHandle:opened.documentHandle,code:'return true;'}});
+    assert.deepEqual(next._meta,{pluginStorageReset:true});
     adapter.open = async () => ({...ok,isError:true});
     const failed = await client.callTool({name:'open_document',arguments:{url}});
     assert.equal(failed.isError,true);

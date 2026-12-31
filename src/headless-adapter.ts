@@ -215,7 +215,11 @@ export class HeadlessAdapter implements DesignAdapter {
           try { await options.onTimeout(error); }
           finally { this.diagnostics.lifecycle(await this.rescue(editor)); }
         }
-      } finally { await this.close(true); }
+      } finally {
+        // Preserve the unknown write outcome even if browser cleanup has to
+        // be retried. The adapter still holds the slot in that case.
+        await this.close(true).catch(() => {});
+      }
       throw error;
     }
     const failure = persistenceError(result);
@@ -257,7 +261,8 @@ export class HeadlessAdapter implements DesignAdapter {
       this.diagnostics.lifecycle('browser_started');
       browser.on('disconnected', () => { if (this.browser === browser && this.editor) this.markLost(this.editor); });
     } catch (error) {
-      await browser.close().catch(() => {});
+      this.browser = browser;
+      await this.close(true);
       throw error;
     }
   }
@@ -624,7 +629,7 @@ return gatewayValue;` }, options);
       }
       if (value?.gatewayContext === marker) {
         if (value.afterExecution) {
-          await this.close(true);
+          await this.close(true).catch(() => {});
           throw new GatewayError('EXECUTION_UNKNOWN', 'The script left its workspace. Use read_document to check affected files and review any pending recovery. Use open_document to change files.', true);
         }
         const error = new GatewayError('DOCUMENT_CONTEXT_CHANGED',
@@ -797,18 +802,24 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     this.editor = undefined;
     if (editor) this.pruneFile(editor.target.fileId, editor.file);
     const context = this.context; this.context = undefined;
-    const browser = this.browser; this.browser = undefined;
+    const browser = this.browser;
     const client = this.client; this.client = undefined;
     this.session = undefined;
-    // During forced retirement a frozen context must not prevent us from
-    // terminating the browser and detaching its private relay.
-    const finish = (task: Promise<void>) => (force ? within(10_000, task) : task).catch(() => {});
+    // Playwright close calls have no default timeout. Once saving is resolved,
+    // a frozen context must not prevent browser and relay cleanup.
+    const finish = (task: Promise<void>) => within(10_000, task).catch(() => {});
     if (context) await finish(context.close());
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();
-    if (browser) await finish(browser.close());
+    // Keep ownership on timeout. launch() must finish this close before
+    // it can allocate a replacement, and the pool cannot reuse the slot.
+    const closed = browser && within(10_000, browser.close()).then(() => true, () => !browser.isConnected());
     if (client) await finish(client.close());
-    if (browser) this.diagnostics.lifecycle('browser_closed', force);
+    if (await closed) {
+      this.browser = undefined;
+      this.diagnostics.lifecycle('browser_closed', force);
+    }
     if (saveError) throw saveError;
+    if (this.browser) throw new GatewayError('BROWSER_CLOSE_FAILED', 'The previous browser is still closing. Wait before retrying.');
   }
 }

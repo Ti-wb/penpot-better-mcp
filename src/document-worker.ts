@@ -1,3 +1,4 @@
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { previewBoards, type PreviewCache, type PreviewInput } from './preview.js';
 import { conflict, directChanges, planBatch, pluginCode, unconfirmed, verifyBatch,
   type Batch, type IdMap, type Plan, type Snapshot } from './changes.js';
@@ -19,7 +20,7 @@ export class DocumentWorker {
   private pending = 0;
   private idle?: NodeJS.Timeout;
   private stopping = false;
-  private storageReset = false;
+  private recycle: 'none' | 'pending' | 'reset' = 'none';
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
     private readonly recovery?: {journal:RecoveryJournal;fileId:string},
@@ -58,18 +59,34 @@ export class DocumentWorker {
     this.queue.saved(this);
   }
   async retire() {
+    // Eviction and idle reclamation can win the race with the next editor
+    // operation. Remember the reason even if cleanup has to be retried.
+    if (this.adapter.stalled) this.recycle = 'pending';
     if (this.previews.batch && this.documents.has(this.previews.batch.handle)) this.previews.batch = undefined;
     await this.protect(async()=>{ await this.adapter.close(); await this.saved(); });
+    if (this.recycle === 'pending') {
+      this.recycle = 'reset';
+      this.diagnostics.lifecycle('editor_recycled', false, {reason:'slow_start'});
+    }
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
 
   // Run once inside the slot, before activation, snapshot checks and write
   // intent. Use normal save-confirming retirement and retain page bindings.
   private async recycleStalled() {
-    if (!this.adapter.stalled) return;
+    if (!this.adapter.stalled && this.recycle !== 'pending') return;
     await this.retire();
-    this.storageReset = true;
-    this.diagnostics.lifecycle('editor_recycled', false, {reason:'slow_start'});
+    this.scheduler?.checkRestart();
+  }
+
+  // A page selection or an internal save probe may have stalled before
+  // the final RPC. Only an execute_code result consumes the reset notice.
+  private editorResult(result: CallToolResult, execution = false): CallToolResult {
+    const stalled = this.adapter.stalled;
+    const reset = execution && this.recycle === 'reset';
+    if (!stalled && !reset) return result;
+    if (reset) this.recycle = 'none';
+    return {...result, _meta:{...result._meta, ...(stalled && {editorStalled:true}), ...(reset && {pluginStorageReset:true})}};
   }
 
   private async savePending(limitMs?: number) {
@@ -94,7 +111,7 @@ export class DocumentWorker {
     let started = false;
     const run = async () => {
       wait?.check();
-      if (usesEditor && operation !== 'apply_changes' && operation !== 'close_document' && this.adapter.stalled) {
+      if (usesEditor && operation !== 'apply_changes' && operation !== 'close_document') {
         await this.recycleStalled();
         wait?.check();
       }
@@ -160,7 +177,7 @@ export class DocumentWorker {
       this.checkOpen(signal);
       const target = parseDocument(url, this.baseUrl);
       try {
-        const result = await this.adapter.open(target);
+        const result = this.editorResult(await this.adapter.open(target));
         if (result.isError) { this.adapter.release(target); return { result }; }
         this.checkOpen(signal);
         const documentHandle = randomUUID();
@@ -170,7 +187,7 @@ export class DocumentWorker {
       } catch (error) { this.adapter.release(target); throw error; }
     }, {state:'waiting', signal});
   }
-  inspect(handle: string) { return this.serial('inspect_document', () => this.adapter.open(this.target(handle))); }
+  inspect(handle: string) { return this.serial('inspect_document', async () => this.editorResult(await this.adapter.open(this.target(handle)))); }
   readSaved<T>(task: () => Promise<T>, operation: 'read_document' | 'export_saved_fill' = 'read_document') {
     return this.serial(operation, task);
   }
@@ -179,7 +196,7 @@ export class DocumentWorker {
       this.checkOpen(signal);
       const source = this.target(handle); const target = targetPage(source, pageId);
       try {
-        const result = await this.adapter.openPage(source, target);
+        const result = this.editorResult(await this.adapter.openPage(source, target));
         if (result.isError) { this.adapter.release(target); return { result }; }
         this.checkOpen(signal);
         const documentHandle = randomUUID();
@@ -206,7 +223,8 @@ export class DocumentWorker {
       const page = targetPage(target, before.pageId);
       const dispatch = async () => {
         const verified = await this.commitBatch(page, before, plan, job, reply);
-        return { ...info, ...verified, dryRun: false, saveState: 'confirmed' as const };
+        return { ...info, ...verified, dryRun: false, saveState: 'confirmed' as const,
+          ...(plan.route === 'browser' && this.adapter.stalled && {editorStalled:true}) };
       };
       if (plan.route === 'browserless') { job.wait?.check(); job.wait?.finish(); return dispatch(); }
       const browser = async () => {
@@ -307,11 +325,7 @@ export class DocumentWorker {
         const result=await this.adapter.execute(target,code,save,this.beforeRescue(reply));
         if (save==='wait' && result.isError) await this.savePending();
         else if (save==='wait' || result._meta?.saveState==='confirmed') await this.saved();
-        if (this.storageReset) {
-          this.storageReset = false;
-          return { ...result, _meta: { ...result._meta, pluginStorageReset: true } };
-        }
-        return result;
+        return this.editorResult(result, true);
       } catch (error) {
         if (!(error instanceof GatewayError)) throw new GatewayError('EXECUTION_UNKNOWN','The result was lost. Read saved data before continuing.',true);
         if (!error.outcomeUnknown) await this.savePending();
@@ -322,7 +336,7 @@ export class DocumentWorker {
   flush(handle: string) { return this.serial('flush_document', async () => {
     const result=await this.adapter.flush(this.target(handle));
     if (!result.isError) await this.saved();
-    return result;
+    return this.editorResult(result);
   }); }
   preview(input: PreviewInput, signal?: AbortSignal) {
     return this.serial('preview_boards', async () => {
@@ -330,10 +344,10 @@ export class DocumentWorker {
       if (!target.pageId || !this.reader?.changes || !this.adapter.preview)
         throw new GatewayError('PREVIEW_UNAVAILABLE', 'Open a page with an edit connection and saved reads enabled.');
       await this.savePending();
-      return previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal, this.previews);
+      return this.editorResult(await previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal, this.previews));
     }, {state:'waiting',signal});
   }
-  export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
+  export(handle: string, args: ExportOptions) { return this.serial('export_shape', async () => this.editorResult(await this.adapter.exportShape(this.target(handle), args))); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
   /** Only the gateway can retire an unused handle without a client close. */
   release(handle: string) {
