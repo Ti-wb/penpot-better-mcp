@@ -105,7 +105,7 @@ Limits apply to source boards even for thumbnails. Allow at most 16,384 pixels p
 
 All agents should use the same gateway with **separate credentials**. Each credential has its own handles and Plugin storage. Agents sharing one credential also share storage. Keep progress client-side. Switching pages retains storage, while closing the last handle for that editor, idle reclamation, eviction and recovery can clear it.
 
-A delayed script start can set `_meta.editorStalled`. Before the next editor operation the gateway confirms pending saves and starts a fresh editor. Existing handles keep their page targets. The first subsequent `execute_code` result includes `_meta.pluginStorageReset: true`. Keep IDs outside Plugin storage. If saving fails, use the recovery steps below.
+A delayed script start, including an internal page switch, can set `_meta.editorStalled`. The gateway confirms saving before rebuilding the editor. Handles keep their page targets. The first subsequent `execute_code` result includes `_meta.pluginStorageReset: true`, even if idle reclamation or eviction closed the stalled editor first. Keep IDs outside Plugin storage. If saving fails, follow the recovery steps below.
 
 All pages of a file share a FIFO. Other files can run in parallel. Use a fresh UUID as `queueId` for each file edit. A second call from the same credential can check `queued_edit({documentHandle,queueId})` or pass `cancel:true` while waiting. `ahead` counts earlier jobs. `ALREADY_DISPATCHED`, `NOT_QUEUED` or an absent ID never justify replay.
 
@@ -121,6 +121,8 @@ For authorized `penpotMgmt` mutations use `scope:"management"`. This waits for e
 | `DOCUMENT_CONTEXT_CHANGED`, `UNKNOWN_DOCUMENT` | Select the intended page or reopen its URL. Discard stale handles. Idle handles may expire. Check saved data before repeating edits |
 | `CANCELLED` | For an edit, this confirms cancellation before dispatch. An open or preview may already have started. Recheck the target before retrying |
 | `QUEUE_TIMEOUT` | The gateway's queue deadline expired before dispatch. If only the client timed out, check saved data before repeating an edit |
+| `READ_TIMEOUT` | Retry the read. A shared save check may have exhausted its budget. Do not infer that edits were saved |
+| `BROWSER_CLOSE_FAILED` | Wait for the previous browser to exit. Check saved data before repeating edits |
 | `PLUGIN_PERMISSION_DENIED`, `SCRIPT_SYNTAX_ERROR` | Check the permission or reported syntax and inspect for partial effects |
 | `BUSY`, `MEMORY_PRESSURE`, `WORKER_CAPACITY` | Reduce concurrency, release idle handles and check for unresolved saves. Do not force eviction |
 | `CHANGES_ROLLED_BACK` | Earlier changes may be gone. Check affected IDs in `details.notice` when present. The warning can accompany a later call |

@@ -105,7 +105,7 @@
 
 每位 Agent 建議用**獨立憑證**連到同一個 Gateway。不同憑證有各自的 handle 和 Plugin 暫存。共用憑證也會共用暫存。請在 client 保留進度。切頁可保留暫存，關閉該編輯器最後一個 handle、閒置回收、容量回收和復原都可能清空暫存。
 
-腳本遲遲無法開始時，回應可能附上 `_meta.editorStalled`。下次操作編輯器前，Gateway 會先確認儲存，再重建編輯器。既有 handle 保留原本的目標頁面。重建後第一份 `execute_code` 結果會附上 `_meta.pluginStorageReset: true`。請在外掛暫存以外保留重要 ID。無法確認儲存時，請依下方復原步驟處理。
+腳本遲遲無法開始時，回應可能附上 `_meta.editorStalled`，包含內部切頁時的延遲。重建編輯器前會先確認儲存。既有 handle 保留原本的目標頁面。即使停滯的編輯器先被閒置或容量回收，重建後第一份 `execute_code` 結果仍會附上 `_meta.pluginStorageReset: true`。請在外掛暫存以外保留重要 ID。無法確認儲存時，請依下方復原步驟處理。
 
 同一檔案跨頁依序執行，不同檔案可並行。每次檔案編輯可傳入新的 UUID 作為 `queueId`。相同憑證可另行呼叫 `queued_edit({documentHandle,queueId})`，查看 `ahead` 還有幾個工作，等待中可傳 `cancel:true`。收到 `ALREADY_DISPATCHED`、`NOT_QUEUED` 或查無 ID 時，不能據此重送。
 
@@ -121,6 +121,8 @@
 | `DOCUMENT_CONTEXT_CHANGED`、`UNKNOWN_DOCUMENT` | 選擇預期頁面或重新開啟網址，閒置 handle 可能已過期。重新編輯前先檢查已儲存的資料 |
 | `CANCELLED` | 編輯收到此回應，表示已在派送前取消。開檔或預覽則可能已經開始。重試前先核對目標 |
 | `QUEUE_TIMEOUT` | 請求在 Gateway 排隊時逾時，尚未派送。若只有用戶端逾時，請先核對已儲存的資料再決定是否重送編輯 |
+| `READ_TIMEOUT` | 重新讀取。跨編輯器共用的儲存檢查時間可能已用完，請勿據此認定修改已儲存 |
+| `BROWSER_CLOSE_FAILED` | 等待舊瀏覽器退出。重送任何編輯前先檢查已儲存的資料 |
 | `PLUGIN_PERMISSION_DENIED`、`SCRIPT_SYNTAX_ERROR` | 檢查權限或語法並讀回有無部分修改 |
 | `BUSY`、`MEMORY_PRESSURE`、`WORKER_CAPACITY` | 降低並行數，釋放閒置的 handle，檢查尚未完成的儲存，避免強制關閉 |
 | `CHANGES_ROLLED_BACK` | 先前的修改可能已消失。若有 `details.notice`，核對受影響的 ID。警告也可能隨後續呼叫抵達 |

@@ -67,7 +67,8 @@ test('a clean legacy reader can retry a short leftover budget without clearing a
   const writer = new HeadlessAdapter(loadConfig({}));
   writer.prepareExecution = async () => {};
   writer.open = writer.execute = async () => ok;
-  writer.flushPending = async () => { t.mock.timers.tick(19_500); };
+  let writerMs = 20_000;
+  writer.flushPending = async () => { t.mock.timers.tick(writerMs); };
   let buffered = false, reads = 0;
   const reader = adapterWith({pending:false, page:{isClosed:()=>false,
     evaluate:async()=>({saved:true,buffered})}});
@@ -77,14 +78,18 @@ test('a clean legacy reader can retry a short leftover budget without clearing a
     clear() {}, read:async()=>{ reads++; return ok; },
   });
   await gateway.open(url);
-  const write = () => clientContext.run('writer', async () => {
-    const {documentHandle} = await gateway.open(url);
-    await gateway.execute(documentHandle!, 'edit', 'deferred');
-  });
+  const {documentHandle} = await clientContext.run('writer',()=>gateway.open(url));
+  const write = () => clientContext.run('writer',()=>gateway.execute(documentHandle!, 'edit', 'deferred'));
+  const probe = t.mock.method(reader,'flushPending');
+  await write();
+  await assert.rejects(gateway.read(url),{code:'READ_TIMEOUT',outcomeUnknown:false});
+  assert.equal(probe.mock.callCount(),0);
+  writerMs = 19_500;
   await write();
   const first = await settle(t, gateway.read(url), 50);
   assert(first.error instanceof GatewayError && first.error.code === 'READ_TIMEOUT' && !first.error.outcomeUnknown);
   assert.equal((await gateway.pendingReviews()).count, 0);
+  assert.equal(probe.mock.calls[0].arguments[0],500);
   assert.equal(reads, 0);
   assert(reader['editor']!.needsSaveCheck);
   assert.deepEqual((await settle(t,gateway.read(url),50)).value, ok);

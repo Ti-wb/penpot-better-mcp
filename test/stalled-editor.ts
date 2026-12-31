@@ -99,6 +99,45 @@ export async function frozenDispatch(config: Config, url: string) {
   } finally { await gateway.shutdown(); }
 }
 
+// A thrown script skips the native wait. Disconnect only this fixture's
+// explicit Plugin session when the follow-up save probe reaches its relay.
+export async function disconnectedProbe(config: Config, url: string) {
+  assert.equal(config.baseUrl,'http://127.0.0.1:19001');
+  const adapter = new HeadlessAdapter({...config,routing:'explicit',timeoutMs:10_000});
+  const gateway = new Gateway(()=>adapter,config.baseUrl,600_000,undefined,1,new BackendReader(config));
+  try {
+    const {documentHandle:handle} = await gateway.open(url);
+    assert(handle);
+    const page = adapter['page']!, socket = adapter['session']!.socket;
+    // Keep the disconnect in effect until the review finishes.
+    await page.context().routeWebSocket(u=>u.pathname === config.pluginWsPath, route=>route.close());
+    const client = adapter['client']!, send = client.callTool.bind(client);
+    let calls = 0;
+    client.callTool = async (...args) => {
+      if (++calls === 2) socket.once('message',()=>socket.terminate());
+      return send(...args);
+    };
+    await assert.rejects(gateway.execute(handle,'throw Error("fixture failed before native wait")'),
+      {code:'SAVE_UNCONFIRMED',outcomeUnknown:true});
+    assert.equal(adapter['session'],undefined);
+    const first = data(await gateway.read(url));
+    assert.equal(first.unsavedEdits,true);
+    const id = first.recovery.id;
+    await assert.rejects(gateway.acknowledge(url,id,first.snapshotId),{code:'UNSAVED_EDITOR'});
+    await assert.rejects(gateway.acknowledge(url,id,'0'.repeat(64),true),{code:'SNAPSHOT_CHANGED'});
+    assert.equal(calls,2);
+    assert(!page.isClosed());
+    await gateway.acknowledge(url,id,first.snapshotId,true);
+    assert(page.isClosed() && !adapter.hasResources);
+    assert.equal((await gateway.pendingReviews()).count,0);
+    await assert.rejects(gateway.inspect(handle),{code:'UNKNOWN_DOCUMENT'});
+    console.log('PASS lost explicit save probe keeps the editor until local review of the same snapshot');
+  } finally {
+    await adapter.close(true);
+    await gateway.shutdown();
+  }
+}
+
 // On 2.18 deferred edits may remain buffered as layout keeps changing.
 // Refuse all saves from this tab, including a forced flush, then verify that
 // only a local decision against the same snapshot can discard those changes.
@@ -119,13 +158,15 @@ export async function unsettledEditor(config: Config, url: string) {
     const saved = data(await gateway.execute(handle, create('saved')+'return r.id;')).result;
     const page = adapters[0]['page']!;
     let refused = 0;
-    await page.context().route(/\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/, async route => {
+    const saves = /\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/;
+    await page.context().route(saves, async route => {
       refused++;
       await route.abort().catch(()=>{});
     });
     data(await gateway.execute(handle, create('pending')+`
       const until=Date.now()+60000;let i=0;
-      const tick=()=>{r.x=++i;if(Date.now()<until)setTimeout(tick,200);};
+      const tick=()=>{r.x=++i;r.name=${JSON.stringify(marker+'x_')}+Math.round(r.x);
+        if(Date.now()<until)setTimeout(tick,200);};
       tick();return true;`, 'deferred'));
     const start = Date.now();
     const first = data(await gateway.read(url));
@@ -137,11 +178,18 @@ export async function unsettledEditor(config: Config, url: string) {
     assert.deepEqual(next.recovery,first.recovery);
     assert.equal(next.snapshotId,first.snapshotId);
     await assert.rejects(gateway.execute(handle,'throw Error("should not run")'),{code:'RECOVERY_REQUIRED'});
+    // Earlier autosaves must not satisfy this check. Look for a new request
+    // containing a position reached after multiple timer callbacks.
+    const beforeBlur = refused;
+    const position = new RegExp(marker+'x_([0-9]+)','g');
+    const flush = page.waitForRequest(request => saves.test(request.url()) &&
+      [...(request.postData() ?? '').matchAll(position)].some(match=>Number(match[1]) > 1), {timeout:5000});
     await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    await flush;
     const recheck = Date.now();
     await assert.rejects(gateway.acknowledge(url,first.recovery.id,first.snapshotId),{code:'UNSAVED_EDITOR'});
     const recheckMs = Date.now()-recheck;
-    assert(refused > 0 && recheckMs < 7000 && !page.isClosed());
+    assert(refused > beforeBlur && recheckMs < 7000 && !page.isClosed());
     await gateway.acknowledge(url,first.recovery.id,first.snapshotId,true);
     assert(page.isClosed());
     await assert.rejects(gateway.inspect(handle),{code:'UNKNOWN_DOCUMENT'});

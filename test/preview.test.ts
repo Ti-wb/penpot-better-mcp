@@ -271,6 +271,25 @@ test('snapshot preview explicitly replays verified subsets, and keeps only one b
   assert.deepEqual(calls,[request.boardIds,[],request.boardIds,request.boardIds,ids,request.boardIds]);
 });
 
+test('a stalled preview announces retirement, invalidates the capture and preserves the reset notice', async t => {
+  const {adapter, gateway:g, input} = await fixture(t);
+  const request = {...input,reuse:'snapshot' as const};
+  const render = adapter.preview!;
+  adapter.preview = async (...args) => {
+    Object.assign(adapter,{stalled:true,preview:render});
+    return render(...args);
+  };
+  adapter.close = async () => { Object.assign(adapter,{stalled:false}); };
+  adapter.execute = async () => reply(true);
+  const first = await g.preview!(request);
+  assert.equal(first._meta?.editorStalled,true);
+  assert.equal(data(first).source,'live');
+  assert.equal(data(await g.preview!(request)).source,'live');
+  assert.equal(data(await g.preview!(request)).source,'snapshot');
+  assert.equal((await g.execute(input.documentHandle,'return true;'))._meta?.pluginStorageReset,true);
+  assert.equal((await g.execute(input.documentHandle,'return true;'))._meta?.pluginStorageReset,undefined);
+});
+
 test('snapshot reuse isolates scales and ignores incomplete captures', async t => {
   const {gateway:g,input,adapter,snapshot} = await fixture(t);
   const request = {...input,reuse:'snapshot' as const};
