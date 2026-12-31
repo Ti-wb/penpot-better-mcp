@@ -404,6 +404,7 @@ test('saved reads launch no browser, share the write/save queue and allow other 
 test('the first read across a failed save returns labelled saved data and keeps writes paused', async t => {
   for (const crossClient of [false, true]) {
     let flushes = 0, reads = 0, denied = false;
+    const events: Record<string,unknown>[] = [];
     const g = new Gateway(() => {
       let dirty = false;
       return { ...adapter(), execute: async () => { dirty = true; return ok; }, flushPending: async limitMs => {
@@ -412,7 +413,7 @@ test('the first read across a failed save returns labelled saved data and keeps 
         flushes++;
         throw new GatewayError('SAVE_UNCONFIRMED', 'uncertain', true);
       } };
-    }, base, 60000, undefined, 2, {
+    }, base, 60000, new Diagnostics(record => events.push(record)), 2, {
       clear() {}, readFill: async () => assert.fail('a saved fill must stay blocked'),
       read: async () => {
         if (denied) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'no access');
@@ -432,6 +433,12 @@ test('the first read across a failed save returns labelled saved data and keeps 
     assert.deepEqual(first._meta?.recovery, body.recovery);
     assert.equal(first._meta?.unsavedEdits, true);
     assert.deepEqual(data(await g.read(url())), body);
+    const holds = events.filter(e => e.event === 'save_unconfirmed');
+    assert.equal(holds.length, 1);
+    const trigger = events.find(e => e.event === 'request' && e.requestId === holds[0].requestId);
+    assert.equal(trigger?.operation,'read_document');
+    assert.equal(trigger.outcome,'ok');
+    for (const secret of [id(1),body.recovery.id,'uncertain']) assert(!JSON.stringify(holds).includes(secret));
     assert.equal(flushes, 1);
     assert.equal(reads, 2);
     await assert.rejects(g.execute(handle, 'more'), code('RECOVERY_REQUIRED'));

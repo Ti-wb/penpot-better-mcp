@@ -38,7 +38,8 @@ export class DocumentWorker {
     if (this.recovery && error instanceof GatewayError && error.outcomeUnknown) {
       const {fileId,journal}=this.recovery;
       this.reader?.invalidate?.(fileId);
-      await journal.suspend(fileId,error);
+      const created = await journal.suspend(fileId,error);
+      if (created && error.code === 'SAVE_UNCONFIRMED') this.diagnostics.lifecycle('save_unconfirmed');
     }
   }
   private beforeRescue(reply?: (error: unknown) => void) {
@@ -89,12 +90,37 @@ export class DocumentWorker {
     return {...result, _meta:{...result._meta, ...(stalled && {editorStalled:true}), ...(reset && {pluginStorageReset:true})}};
   }
 
-  private async savePending(limitMs?: number) {
-    await this.protect(async()=>{ await this.adapter.flushPending(limitMs); await this.saved(); });
+  private async savePending(readDeadline?: number) {
+    // An eviction may have been running when we requested the slot. Account
+    // for that wait at probe time without interrupting the existing save.
+    const remaining = readDeadline === undefined ? undefined : readDeadline - Date.now();
+    if (remaining !== undefined && remaining <= 0)
+      throw new GatewayError('READ_TIMEOUT', 'The read deadline expired before the next save check. Try reading again.');
+    await this.protect(async()=>{ await this.adapter.flushPending(remaining); await this.saved(); });
   }
-  async drainEditor(limitMs?: number) {
-    if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending(limitMs));
-    else await this.savePending(limitMs);
+  async drainEditor(readDeadline?: number) {
+    if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending(readDeadline));
+    else await this.savePending(readDeadline);
+  }
+
+  private async prepareFile(operation: Operation, flush: boolean) {
+    const recovery = this.recovery;
+    if (recovery && await recovery.journal.lookup(recovery.fileId)) {
+      if (operation !== 'read_document' && operation !== 'close_document')
+        await recovery.journal.assertReady(recovery.fileId);
+      return;
+    }
+    // Only a saved read may cross a failed save, after the original writer
+    // (possibly another client) has suspended the file.
+    const deadline = operation === 'read_document' ? Date.now() + 20_000 : undefined;
+    try {
+      await this.queue.switchTo(this, deadline);
+      if (flush) await this.drainEditor(deadline);
+    } catch (error) {
+      if (operation !== 'read_document' || !(error instanceof GatewayError) ||
+          error.code !== 'SAVE_UNCONFIRMED' || !error.outcomeUnknown ||
+          this.recovery?.journal.currentBlock(this.recovery.fileId)?.reason !== error.code) throw error;
+    }
   }
 
   private serial<T>(operation: Operation, task: () => Promise<T>, job?: QueuedEdit): Promise<T> {
@@ -122,24 +148,9 @@ export class DocumentWorker {
       started = true;
       return this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
         if (job) checkCancelled(job);
-        const blocked = this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
-        if (!blocked) {
-          // The previous writer can belong to another client. Only a saved
-          // read may cross a failed save, after that writer has paused the file.
-          try {
-            const deadline = operation === 'read_document' ? Date.now() + 20_000 : undefined;
-            const remaining = () => deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
-            await this.queue.switchTo(this, remaining());
-            if (!usesEditor || operation === 'apply_changes') await this.drainEditor(remaining());
-          } catch (error) {
-            if (operation !== 'read_document' || !(error instanceof GatewayError) ||
-                error.code !== 'SAVE_UNCONFIRMED' || !error.outcomeUnknown ||
-                this.recovery?.journal.currentBlock(this.recovery.fileId)?.reason !== error.code) throw error;
-          }
-        } else if (operation !== 'read_document' && operation !== 'close_document')
-          await this.recovery!.journal.assertReady(this.recovery!.fileId);
-
-        if (!usesEditor || operation === 'apply_changes') return this.protect(run);
+        const flush = !usesEditor || operation === 'apply_changes';
+        await this.prepareFile(operation, flush);
+        if (flush) return this.protect(run);
         return this.protect(() => this.scheduler ? this.scheduler.run(operation, run, wait) : run());
       }, this.scheduler?.id);
     }, waiting).catch(error => {
@@ -258,7 +269,7 @@ export class DocumentWorker {
         await store.submit(before, direct.changes);
         ids = direct.tempIdToRealId;
       } else {
-        this.queue.defer(this, limitMs => this.drainEditor(limitMs));
+        this.queue.defer(this);
         const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply));
         const item = result.content.find(part => part.type === 'text');
         const body = item?.type === 'text' ? JSON.parse(item.text) : undefined;
@@ -318,7 +329,7 @@ export class DocumentWorker {
       // reauthorize and accept the ETag. There is no offline cache hit.
       if (!this.adapter.onSaveRequest) this.reader?.invalidate?.(target.fileId);
       // Keep an intent through deferred edits, until this editor confirms saving.
-      this.queue.defer(this, limitMs => this.drainEditor(limitMs));
+      this.queue.defer(this);
       try {
         checkCancelled(job);
         job.state='dispatched';

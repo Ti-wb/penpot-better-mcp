@@ -36,6 +36,34 @@ const saveRecheckMs = 3_000;
 // for timer granularity, but never infer a stall from the whole RPC duration.
 const slowStartMs = 29_500;
 
+// Decode only our per-call marker. Ordinary results, including large
+// previews and native images, avoid a second JSON parse and serialization.
+function decodePluginResult(result: CallToolResult, marker: string, elapsedMs: number): {
+  result: CallToolResult;
+  mismatch?: {afterExecution?: boolean; actual?: unknown};
+  timing?: {waitMs: number; scriptMs: number};
+} | undefined {
+  const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
+  if (text?.type !== 'text') return {result};
+  let body;
+  try { body = JSON.parse(text.text); } catch { return; }
+  const value = body?.result;
+  if (value?.gatewayContext === marker) return {result, mismatch:value};
+  if (value?.gatewayTiming !== marker) return {result};
+
+  const unwrapped = JSON.stringify({...body, result:value.value});
+  const {waitMs, scriptMs} = value;
+  // A wall clock jump cannot establish a slow start. Check against the
+  // monotonic duration measured by Node on the same host.
+  const valid = Number.isSafeInteger(waitMs) && Number.isSafeInteger(scriptMs) &&
+    waitMs >= 0 && scriptMs >= 0 && waitMs + scriptMs <= elapsedMs + 1000 &&
+    (waitMs >= slowStartMs || scriptMs >= slowStartMs);
+  return {
+    result: {...result, content:result.content.map(item => item === text ? {...text, text:unwrapped} : item)},
+    timing: valid ? {waitMs,scriptMs} : undefined,
+  };
+}
+
 interface Editor {
   target: DocumentTarget;
   file: FileState;
@@ -594,7 +622,7 @@ export class HeadlessAdapter implements DesignAdapter {
     // A global plugin can leave the workspace during a script. In that case
     // the official handler may skip its save wait. Never acknowledge that edit.
     const sent = performance.now();
-    let result = await this.call('execute_code', { code: `if(${wrongFile}${wrongPage}) return ${mismatch};
+    const response = await this.call('execute_code', { code: `if(${wrongFile}${wrongPage}) return ${mismatch};
 const gatewayStart = Date.now(), gatewayWait = gatewayStart - ${Date.now()};
 const gatewayValue = await (async()=>{
 ${code}
@@ -604,38 +632,26 @@ const gatewayDuration = Date.now() - gatewayStart;
 if ((gatewayWait >= ${slowStartMs} || gatewayDuration >= ${slowStartMs}) && !(gatewayValue instanceof Uint8Array))
   return {gatewayTiming:${JSON.stringify(marker)},waitMs:gatewayWait,scriptMs:gatewayDuration,value:gatewayValue};
 return gatewayValue;` }, options);
-    // Only slow JSON results and context failures need decoding. Preserve
-    // binary responses, logs, and the normal single-RPC preview path.
-    const text = result.content.find(item => item.type === 'text' && item.text.includes(marker));
-    if (text?.type === 'text') {
-      let body;
-      try { body = JSON.parse(text.text); } catch { return result; }
-      const value = body.result;
-      if (value?.gatewayTiming === marker) {
-        const {waitMs, scriptMs} = value;
-        const unwrapped = JSON.stringify({...body, result:value.value});
-        result = {...result, content:result.content.map(item => item === text ? {...text, text:unwrapped} : item)};
-        // Chromium and Node are on the same host. Ignore wall clock jumps.
-        if (this.editor?.ready && !this.editor.lost && !result.isError &&
-            Number.isSafeInteger(waitMs) && Number.isSafeInteger(scriptMs) && waitMs >= 0 && scriptMs >= 0 &&
-            waitMs + scriptMs <= performance.now() - sent + 1000) {
-          const stalled = waitMs >= slowStartMs;
-          this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', false, {waitMs,scriptMs});
-          if (stalled) {
-            this.editor.stalled = true;
-            result = {...result, _meta:{...result._meta, editorStalled:true}};
-          }
-        }
+    const decoded = decodePluginResult(response, marker, performance.now() - sent);
+    if (!decoded) return response;
+    const {mismatch: failure, timing} = decoded;
+    if (failure) {
+      if (failure.afterExecution) {
+        await this.close(true).catch(() => {});
+        throw new GatewayError('EXECUTION_UNKNOWN', 'The script left its workspace. Use read_document to check affected files and review any pending recovery. Use open_document to change files.', true);
       }
-      if (value?.gatewayContext === marker) {
-        if (value.afterExecution) {
-          await this.close(true).catch(() => {});
-          throw new GatewayError('EXECUTION_UNKNOWN', 'The script left its workspace. Use read_document to check affected files and review any pending recovery. Use open_document to change files.', true);
-        }
-        const error = new GatewayError('DOCUMENT_CONTEXT_CHANGED',
-          'No user code from this call ran. The editor no longer matches this handle. Use open_page(documentHandle, pageId) to select a page explicitly, or open_document with the intended editor URL for a new handle.', false,
-          { expected, actual: value.actual });
-        return { content: [{ type: 'text' as const, text: JSON.stringify(publicError(error)) }], isError: true };
+      const error = new GatewayError('DOCUMENT_CONTEXT_CHANGED',
+        'No user code from this call ran. The editor no longer matches this handle. Use open_page(documentHandle, pageId) to select a page explicitly, or open_document with the intended editor URL for a new handle.', false,
+        { expected, actual: failure.actual });
+      return { content: [{ type: 'text' as const, text: JSON.stringify(publicError(error)) }], isError: true };
+    }
+    let {result} = decoded;
+    if (timing && this.editor?.ready && !this.editor.lost && !result.isError) {
+      const stalled = timing.waitMs >= slowStartMs;
+      this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', false, timing);
+      if (stalled) {
+        this.editor.stalled = true;
+        result = {...result, _meta:{...result._meta, editorStalled:true}};
       }
     }
     if (mode === 'describe' && !result.isError) {

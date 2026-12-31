@@ -230,6 +230,30 @@ test('a slow eviction does not block a different resident file; requests for the
   } finally { release.resolve();await g.shutdown(); }
 });
 
+test('waiting for an active eviction does not grant another full read save budget', async t => {
+  const closing = gate(), release = gate();
+  let now = 1000;
+  t.mock.method(Date,'now',()=>now);
+  const f = fixture(1,600_000,undefined,{clear() {}, read:async()=>ok});
+  const g = f.gateway;
+  t.after(async()=>{ release.resolve(); await g.shutdown(); });
+  const a = (await g.open(url(1))).documentHandle!;
+  await g.execute(a,'edit','deferred');
+  const adapter = f.adapters.get(id(1))!, close = adapter.close;
+  adapter.close = async () => { closing.resolve(); await release.promise; await close(); };
+  const budgets: (number | undefined)[] = [];
+  adapter.flushPending = async ms => { budgets.push(ms); };
+  const other = g.open(url(2));
+  await closing.promise;
+  const read = g.read(url(1));
+  await nextTurn();
+  now += 15_000;
+  release.resolve();
+  await Promise.all([other,read]);
+  assert.deepEqual(budgets,[5000]);
+  assert.equal((await g.pendingReviews()).count,0);
+});
+
 test('single-slot pool serializes different files and per-file last close leaves other files usable', {timeout:5000}, async () => {
   const f=fixture(1),g=f.gateway;
   try {

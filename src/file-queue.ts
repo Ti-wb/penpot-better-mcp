@@ -53,18 +53,20 @@ export interface ExecuteOptions {
   signal?: AbortSignal;
 }
 
+interface Writer { drainEditor(readDeadline?: number): Promise<void> }
+
 /** Shared by every client editor of one file. Slots are acquired only at the front. */
 export class FileQueue {
   constructor(readonly timeoutMs = 120_000) {}
-  private dirty?: { editor: object; flush: (limitMs?: number) => Promise<void> };
-  defer(editor: object, flush: (limitMs?: number) => Promise<void>) {
-    this.dirty = { editor, flush };
+  private dirty?: Writer;
+  defer(editor: Writer) {
+    this.dirty = editor;
   }
-  saved(editor: object) {
-    if (this.dirty?.editor === editor) this.dirty = undefined;
+  saved(editor: Writer) {
+    if (this.dirty === editor) this.dirty = undefined;
   }
-  async switchTo(editor: object, limitMs?: number) {
-    if (this.dirty && this.dirty.editor !== editor) await this.dirty.flush(limitMs);
+  async switchTo(editor: Writer, readDeadline?: number) {
+    if (this.dirty && this.dirty !== editor) await this.dirty.drainEditor(readDeadline);
   }
 
   private readonly jobs = new Map<QueuedEdit, () => void>();

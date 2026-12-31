@@ -113,14 +113,15 @@ export class RecoveryJournal {
     this.active.set(file, { marker, owner });
   }
 
-  async suspend(file: string, error: unknown) {
+  /** True only for the transition to a new hold, including nested error handlers. */
+  async suspend(file: string, error: unknown): Promise<boolean> {
     if (
       !(error instanceof GatewayError) ||
       !error.outcomeUnknown ||
       !['CHANGES_ROLLED_BACK', 'SAVE_UNCONFIRMED', 'EXECUTION_UNKNOWN'].includes(error.code)
     )
-      return;
-    if (this.blocked.has(file)) return;
+      return false;
+    if (this.blocked.has(file)) return false;
     const marker: Recovery = {
       id: this.active.get(file)?.marker.id ?? randomUUID(),
       at: new Date().toISOString(),
@@ -143,6 +144,7 @@ export class RecoveryJournal {
         );
       }
     }
+    return true;
   }
 
   private async remove(file: string) {
