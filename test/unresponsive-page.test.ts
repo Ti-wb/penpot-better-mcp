@@ -15,6 +15,7 @@ const ok = {content: [{type: 'text' as const, text: '{}'}]};
 function adapterWith(editor: Record<string, unknown>) {
   const adapter = new HeadlessAdapter(loadConfig({}));
   Object.assign(adapter, {client: {callTool: async () => ok, close: async () => {}}, browser: {isConnected: () => true, close: async () => {}},
+    context: {close:async()=>{}},
     editor: {target: {fileId: 'file'}, file: {epoch: 0, handles: 1}, ready: true, nativeSave: false, lost: false, lostWrites: false, pending: true, saves: new Set(),
       saveActivity: 0, saveFailed: false, needsSaveCheck: true, ...editor}});
   return adapter;
@@ -164,7 +165,7 @@ test('losing an explicit session during a save probe keeps reviewed discard avai
     return ok;
   };
   const calls: string[] = [];
-  Object.assign(adapter, {sessionRequired:true,session:{id:'fixture'},context:{close:async()=>{}},
+  Object.assign(adapter, {sessionRequired:true,session:{id:'fixture'},
     client:{close:async()=>{},callTool:async ({arguments:args}:{arguments:{code:string}})=>{
       calls.push(args.code);
       if (calls.length === 1) return {content:[{type:'text',text:'Tool execution failed: PluginTaskError: Error handling task: script threw'}]};
@@ -246,12 +247,16 @@ test('a browser still connected after cleanup timeout remains owned until close 
 test('a retained browser must finish closing and pass the memory check before a same-file restart', async t => {
   let pressure = false, closes = 0;
   t.mock.method(process,'availableMemory',()=>pressure ? 0 : 1024**3);
-  const adapter = adapterWith({nativeSave:true,pending:false,needsSaveCheck:false,page:{isClosed:()=>false}});
-  adapter['browser']!.close = async () => { if (++closes === 1) throw Error('still connected'); };
+  const adapter = new HeadlessAdapter(loadConfig({}));
+  Object.assign(adapter,{
+    context:{close:async()=>{}},
+    browser:{isConnected:()=>true,close:async()=>{ if (++closes === 1) throw Error('still connected'); }},
+  });
   const gateway = new Gateway(()=>adapter,base,600_000,undefined,1);
   t.after(()=>gateway.shutdown());
   adapter.open = async()=>ok;
   const {documentHandle} = await gateway.open(url);
+  assert.equal(closes,0,'a ready context without a first page still belongs to this open');
   await assert.rejects(gateway.closeDocument(documentHandle!),{code:'BROWSER_CLOSE_FAILED'});
   assert.equal(gateway['pool'].residentCount,1);
   pressure = true;

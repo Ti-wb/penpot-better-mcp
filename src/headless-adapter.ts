@@ -117,7 +117,8 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private get page() { return this.editor?.page; }
   get hasResources() { return !!(this.browser || this.context || this.client || this.sockets.size); }
-  get retirementPending() { return !!this.browser && (!this.editor || this.editor.lost); }
+  // A newly created context can be ready before its first page exists.
+  get retirementPending() { return !!this.browser && (!this.context || !!this.editor?.lost); }
   get stalled() { return !!this.editor?.stalled; }
 
   get editorStatus() {
