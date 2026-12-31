@@ -173,6 +173,10 @@ export class HeadlessAdapter implements DesignAdapter {
   private async upstreamCall(name: string, args: Record<string, unknown>, options: TaskOptions = {}): Promise<CallToolResult> {
     const client = await this.upstream();
     if (this.explicit && (name === 'execute_code' || name === 'export_shape')) {
+      // A missing session prevents a new dispatch, but says nothing about
+      // the earlier edit that this internal save check must confirm.
+      if (!this.session && options.saveDeadline !== undefined)
+        throw new GatewayError('SAVE_UNCONFIRMED', 'The original plugin disconnected before saving could be confirmed. Inspect read_document before resuming.', true);
       if (!this.session) throw new GatewayError('PLUGIN_UNAVAILABLE', 'The managed session disconnected before dispatch. Reopen the document.');
       args = { ...args, sessionId: this.session.id };
     }
@@ -457,12 +461,12 @@ export class HeadlessAdapter implements DesignAdapter {
     if (this.editor) this.editor.nativeSave = native;
   }
 
-  private async waitForSave(limitMs = saveWaitMs) {
+  private async waitForSave(limitMs?: number) {
     const editor = this.editor;
     if (!editor) return;
-    const deadline = Date.now() + Math.min(limitMs, editor.saveStuck ? saveRecheckMs : saveWaitMs);
+    const deadline = Date.now() + Math.min(limitMs ?? saveWaitMs, editor.saveStuck ? saveRecheckMs : saveWaitMs);
     try {
-      await this.diagnostics.span('saveMs', () => this.confirmSave(editor, deadline));
+      await this.diagnostics.span('saveMs', () => this.confirmSave(editor, deadline, limitMs !== undefined));
       editor.saveStuck = false;
     } catch (error) {
       if (error instanceof GatewayError && error.code === 'SAVE_UNCONFIRMED') editor.saveStuck = true;
@@ -470,7 +474,7 @@ export class HeadlessAdapter implements DesignAdapter {
     }
   }
 
-  private async confirmSave(editor: Editor, deadline: number) {
+  private async confirmSave(editor: Editor, deadline: number, reading: boolean) {
     this.observeLoss();
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Use read_document and review any pending recovery.', true);
     if (editor.lost || !editor.ready) return;
@@ -485,7 +489,7 @@ export class HeadlessAdapter implements DesignAdapter {
           !editor.saves.size && !editor.saveFailed) return;
       throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot did not confirm saving in the original editor. Inspect the saved version before editing.', true);
     }
-    return this.confirmLegacySave(editor, deadline);
+    return this.confirmLegacySave(editor, deadline, reading);
   }
 
   private pageState(editor: Editor, deadline: number, flush = false) {
@@ -523,21 +527,25 @@ export class HeadlessAdapter implements DesignAdapter {
     return 'rescue_unconfirmed';
   }
 
-  private async confirmLegacySave(editor: Editor, deadline: number) {
+  private async confirmLegacySave(editor: Editor, deadline: number, reading: boolean) {
     // A previous request can complete while newer edits remain buffered.
     // Always inspect the leave-page guard, even after an earlier clean flush.
     let stable = 0, last = Date.now(), activity = editor.saveActivity;
+    // A previous writer may have used nearly all the read budget. A fresh
+    // tab still needs its full stable interval, even if it has never edited.
+    let idleRead = reading && !editor.pending && !editor.saveStuck && !activity;
     try {
       while (Date.now() < deadline) {
         const state = await this.pageState(editor, deadline);
         const now = Date.now();
         this.observeLoss();
-        if (now >= deadline || editor.lost || this.editor !== editor) break;
+        if (editor.lost || this.editor !== editor) break;
         if (!state.saved || state.buffered || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) {
+          idleRead = false;
           stable = 0;
           editor.needsSaveCheck = true;
           if (state.buffered) editor.pending = true;
-        } else {
+        } else if (now < deadline) {
           // An unresponsive renderer cannot advance its debounce timers.
           stable += Math.min(100, now - last);
           if ((!editor.needsSaveCheck && !editor.pending) || stable >= 750) {
@@ -548,9 +556,11 @@ export class HeadlessAdapter implements DesignAdapter {
         }
         last = now;
         activity = editor.saveActivity;
-        await new Promise(r => setTimeout(r, 50));
+        if (now < deadline) await new Promise(r => setTimeout(r, Math.min(50, deadline - now)));
       }
-    } catch { /* A closed/crashed page also leaves the save unconfirmed. */ }
+    } catch { idleRead = false; }
+    if (idleRead && editor === this.editor && !editor.lost && !editor.pending && !editor.saveFailed && !editor.saves.size && !editor.saveActivity)
+      throw new GatewayError('READ_TIMEOUT', 'The read deadline expired while checking an idle editor. Try reading again.');
     throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Inspect read_document and review any pending recovery. Do not replay the edit.', true);
   }
 

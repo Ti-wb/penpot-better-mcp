@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { loadConfig } from '../src/config.js';
 import { GatewayError } from '../src/errors.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
+import { Gateway } from '../src/gateway.js';
+import { clientContext } from '../src/access.js';
 
+const base = 'https://penpot.example.com';
+const fileId = '22222222-2222-4222-8222-222222222222';
+const url = base + '/?screen=workspace&team-id=11111111-1111-4111-8111-111111111111&file-id=' + fileId;
 // Chromium never answers these calls once a page has crashed or frozen.
 const never = () => new Promise<never>(() => {});
 const ok = {content: [{type: 'text' as const, text: '{}'}]};
@@ -55,6 +60,74 @@ test('a stalled legacy save gets a short recheck until an actual confirmation', 
   assert.deepEqual(await settle(t,adapter.flushPending(), 50), {value:undefined});
   frozen = true;
   await timeout(20_000);
+});
+
+test('a clean legacy reader can retry a short leftover budget without clearing a real buffer', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const writer = new HeadlessAdapter(loadConfig({}));
+  writer.prepareExecution = async () => {};
+  writer.open = writer.execute = async () => ok;
+  writer.flushPending = async () => { t.mock.timers.tick(19_500); };
+  let buffered = false, reads = 0;
+  const reader = adapterWith({pending:false, page:{isClosed:()=>false,
+    evaluate:async()=>({saved:true,buffered})}});
+  reader.open = async () => ok;
+  const adapters = [reader,writer];
+  const gateway = new Gateway(() => adapters.shift()!,base,600_000,undefined,2,{
+    clear() {}, read:async()=>{ reads++; return ok; },
+  });
+  await gateway.open(url);
+  const write = () => clientContext.run('writer', async () => {
+    const {documentHandle} = await gateway.open(url);
+    await gateway.execute(documentHandle!, 'edit', 'deferred');
+  });
+  await write();
+  const first = await settle(t, gateway.read(url), 50);
+  assert(first.error instanceof GatewayError && first.error.code === 'READ_TIMEOUT' && !first.error.outcomeUnknown);
+  assert.equal((await gateway.pendingReviews()).count, 0);
+  assert.equal(reads, 0);
+  assert(reader['editor']!.needsSaveCheck);
+  assert.deepEqual((await settle(t,gateway.read(url),50)).value, ok);
+  assert.equal(reads, 1);
+  await write();
+  buffered = true;
+  const next = await settle(t, gateway.read(url), 50);
+  assert.equal((next.value as { _meta: {unsavedEdits:boolean} })._meta.unsavedEdits, true);
+  assert.equal((await gateway.pendingReviews()).count, 1);
+  buffered = false;
+  assert.deepEqual(await settle(t,gateway.shutdown(),50), {value:undefined});
+});
+
+test('losing an explicit session during a save probe keeps reviewed discard available', async () => {
+  const adapter = adapterWith({nativeSave:true, pending:false, page:{isClosed:()=>false}});
+  const snapshotId = 'a'.repeat(64);
+  const gateway = new Gateway(()=>adapter,base,600_000,undefined,1,{
+    clear() {}, read:async()=>({content:[{type:'text', text:JSON.stringify({snapshotId})}]}),
+  });
+  adapter.open = async target => {
+    Object.assign(adapter['editor']!, {target,file:adapter['binding'](target).file});
+    return ok;
+  };
+  const calls: string[] = [];
+  Object.assign(adapter, {sessionRequired:true,session:{id:'fixture'},context:{close:async()=>{}},
+    client:{close:async()=>{},callTool:async ({arguments:args}:{arguments:{code:string}})=>{
+      calls.push(args.code);
+      if (calls.length === 1) return {content:[{type:'text',text:'Tool execution failed: PluginTaskError: Error handling task: script threw'}]};
+      adapter['session'] = undefined;
+      return {content:[{type:'text',text:'Tool execution failed: Error: The plugin connection closed before the task finished.'}]};
+    }}});
+  const {documentHandle} = await gateway.open(url);
+  await assert.rejects(gateway.execute(documentHandle!,'throw Error("sentinel")'),{code:'SAVE_UNCONFIRMED'});
+  const review = (await gateway.read(url))._meta?.recovery as {id:string};
+  await assert.rejects(gateway.acknowledge(url,review.id,snapshotId),{code:'UNSAVED_EDITOR'});
+  await assert.rejects(gateway.acknowledge(url,review.id,'b'.repeat(64),true),{code:'SNAPSHOT_CHANGED'});
+  assert(adapter.hasResources);
+  await gateway.acknowledge(url,review.id,snapshotId,true);
+  assert(!adapter.hasResources);
+  assert.equal((await gateway.pendingReviews()).count,0);
+  assert.equal(calls.length,2);
+  assert(!calls[1].includes('sentinel') && calls[1].includes('return true;'));
+  await gateway.shutdown();
 });
 
 test('a lost native save probe keeps the original editor and limits retries without replaying edits', async () => {
@@ -129,8 +202,6 @@ test('a previous saved indicator never acknowledges unsent or rejected edits',as
 
 test('suspended page caps rescue at 45 seconds and does not replay or rehabilitate old handles',async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']});
-  const fileId = '22222222-2222-4222-8222-222222222222';
-  const url = 'https://penpot.example.com/?screen=workspace&team-id=11111111-1111-4111-8111-111111111111&file-id=' + fileId;
   const adapter=adapterWith({target:{fileId,url},page:{url:()=>url,isClosed:()=>false,evaluate:never}});
   const target = adapter['editor']!.target;
   adapter['editor']!.file = adapter['binding'](target).file;
