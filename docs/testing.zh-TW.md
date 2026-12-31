@@ -37,7 +37,7 @@ npm run test:reads
 | `npm run test:preview` | 在本機比對 40 張含文字與透明背景的畫板，1 倍 PNG 對照官方匯出，0.5 倍和 0.25 倍對照同倍率原生匯出。驗證快照重看、順序、缺少畫板、版本衝突與修改後立即預覽。加上 `-- --benchmark` 可在同一快照交錯測量並行數 1、2、4 和目前設定值 |
 | `npm run test:preview-skia -- --single` | 在本機 paired 模式的 2.20.0 隔離站進行[單編輯器量測](performance.zh-TW.md#單編輯器的並行與像素讀回)。量測原生 PNG 匯出交回 Promise 前的同步耗時，對照 WebGL2 一般讀回、先讀 1 個像素與重複讀回。逐張比對官方匯出，結果寫入 `test-results/preview-single.json`。 |
 | `npm run test:preview-skia` | 選用的 [2.20.0 局部重繪實驗](performance.zh-TW.md#2200-局部重繪實驗)。限本機隔離站與 paired 模式。實驗獨立於 Gateway 的瀏覽器池，最多同時開三個 Chromium 編輯器，需額外預留數 GiB 記憶體。每批比對 40 張即時原尺寸 PNG，並測試編輯後立即預覽、延遲協作更新與八種特效。結果寫入 `test-results/preview-skia.json`。 |
-| `npm run test:save-race` | 第一筆儲存未完成時再次修改，關閉 Chromium 後讀回核對。另模擬 SDK 逾時，驗證部分儲存與人工復原。限本機測試站。舊版相容性套件也涵蓋儲存競態 |
+| `npm run test:save-race` | 驗證儲存競態與呼叫期間 Chromium 凍結的處理。另延後傳遞腳本 30 秒，確認先儲存再重建編輯器，並測試 SDK 逾時後的部分儲存與人工復原。限本機測試站 |
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |
 | `npm run test:reads` | 團隊與專案清單、條件讀取、3,000 圖形同欄位比較、第二頁、局部讀取與寫後可見性 |
 | `npm run test:research` | [臨時團隊實驗](write-research.zh-TW.md)，驗證團隊搜尋、撤權、文字修改、過期版本、協作與還原歷史版本。限本機測試站 |
@@ -52,7 +52,7 @@ npm run test:reads
 ## 發行前驗證
 
 - `npm run test:official` 需要網路。確認 [2.20.0](https://github.com/penpot/penpot/releases/tag/2.20.0) 和 [2.20.1-RC2](https://github.com/penpot/penpot/releases/tag/2.20.1-RC2) 的六個 MCP 檔案相同，以及四項讀取指令存在。原始碼比對無法證明執行期相容。
-- 用 `npm run test:legacy` 測試 2.18.6。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開、匯出 PNG 和強制 Browser 批次。子路徑測試另比對已儲存的填圖與上傳的 PNG。結束時只移除該次測試的 volumes。
+- 用 `npm run test:legacy` 測試 2.18.6，包含儲存競態、圖形持續變動、拒絕強制儲存、讀取警告與本機確認放棄測試修改。用 `node --import tsx test/compatibility.ts --subpath` 測試 2.20.0 的 `/penpot/` 子路徑。每次建立獨立 Compose 專案，使用 19002、14421 和 14422，驗證登入、讀取、編輯、確認儲存、冷啟動重開、匯出 PNG 和強制 Browser 批次。子路徑測試另比對已儲存的填圖與上傳的 PNG。結束時只移除該次測試的 volumes。
 - `npm run test:candidate` 需要已核對的 `RC_FRONTEND_DIGEST`、`RC_BACKEND_DIGEST`、`RC_EXPORTER_DIGEST` 與 `RC_MCP_DIGEST`，各填 64 位十六進位字元。缺少時在部署前停止。本次候選版只比對官方原始碼。
 - `npm run package:linux` 依 Docker daemon 的 Linux 架構產生發行包與 SHA-256 檔。在 `test-results/` 驗證後解壓到空目錄。依[Linux 指南](linux.zh-TW.md)使用測試帳號，驗證初次連線唯讀、真實 client 呼叫、編輯授權和移除憑證。Codex 測試使用臨時 `CODEX_HOME`。
 

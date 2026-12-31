@@ -7,10 +7,13 @@ import { Diagnostics } from '../src/diagnostics.js';
 import { Gateway } from '../src/gateway.js';
 import { data, loadFixture } from './support.js';
 import { saveRace } from './save-race.js';
+import { delayedStart, frozenDispatch } from './stalled-editor.js';
 
 const {config,targets} = await loadFixture({localOnly:true});
 const url = targets.files[1].url;
 await saveRace(config,url);
+await frozenDispatch(config,url);
+await delayedStart(config,url);
 const events: unknown[] = [], diagnostics = new Diagnostics(record => events.push(record.event));
 const marker = '__rescue_' + randomUUID();
 let adapter: HeadlessAdapter;
