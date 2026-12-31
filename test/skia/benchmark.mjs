@@ -227,6 +227,16 @@ async function previewExperiment(team) {
     }
     await measure('initial', '1native');
     report.memory.push(await memory(editors));
+    if (process.argv.includes('--single')) {
+      const { inspectSingleEditor } = await import('./single.mjs');
+      await inspectSingleEditor(primary.editor.page, ids, edit, measure, report, (png, index) => {
+        assert.equal(digest({ type: 'image', mimeType: 'image/png', data: png }), golden[index]);
+      });
+      report.memory.push(await memory(editors));
+      await writeReport('preview-single.json', report);
+      console.log('PASS single editor, synchronous export timing and pixel readback controls');
+      return;
+    }
     await openReplica(false);
     await measure('initial', '2clip');
     report.memory.push(await memory(editors));

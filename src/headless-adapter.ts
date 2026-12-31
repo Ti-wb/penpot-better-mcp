@@ -697,9 +697,19 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const elapsed = active?.nativeSave && active === this.editor ? performance.now() - options.startedAt : 0;
     const wait = Math.max(0, previewLayoutMs - Math.floor(elapsed));
     const code = previewCode(ids, target.pageId!, this.config.previewConcurrency, options.scale, wait);
-    const result = await this.checkedCall(target, code, 'page', {previewSignal:signal});
-    this.assertCertain(target);
-    return result;
+    // The MCP SDK leaves its abort listener attached after a response. Isolate
+    // that listener so the batch deadline cannot retain a completed PNG payload
+    // or send a late cancellation for an already finished tool call.
+    const request = new AbortController();
+    const cancel = () => request.abort(signal.reason);
+    signal.addEventListener('abort', cancel, {once:true});
+    try {
+      const result = await this.checkedCall(target, code, 'page', {previewSignal:request.signal});
+      this.assertCertain(target);
+      return result;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
   }
 
   async exportShape(target: DocumentTarget, args: ExportOptions) {

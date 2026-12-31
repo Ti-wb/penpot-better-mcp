@@ -35,6 +35,7 @@ npm run test:reads
 | `npm run test:acceptance` | 建置、stdio、PNG、四組 client 共用憑證、跨檔並行、獨立憑證隔離、派送前版本衝突與排他管理 |
 | `npm run test:editor` | 多 session、舊連線晚到、原生儲存等待、拒絕、導航、頁面和 PNG／SVG。模擬後端拒絕回應以驗證真實外掛的回滾通知 |
 | `npm run test:preview` | 在本機比對 40 張含文字與透明背景的畫板，1 倍 PNG 對照官方匯出，0.5 倍和 0.25 倍對照同倍率原生匯出。驗證快照重看、順序、缺少畫板、版本衝突與修改後立即預覽。加上 `-- --benchmark` 可在同一快照交錯測量並行數 1、2、4 和目前設定值 |
+| `npm run test:preview-skia -- --single` | 在本機 paired 模式的 2.20.0 隔離站進行[單編輯器量測](performance.zh-TW.md#單編輯器的並行與像素讀回)。量測原生 PNG 匯出交回 Promise 前的同步耗時，對照 WebGL2 一般讀回、先讀 1 個像素與重複讀回。逐張比對官方匯出，結果寫入 `test-results/preview-single.json`。 |
 | `npm run test:preview-skia` | 選用的 [2.20.0 局部重繪實驗](performance.zh-TW.md#2200-局部重繪實驗)。限本機隔離站與 paired 模式。實驗獨立於 Gateway 的瀏覽器池，最多同時開三個 Chromium 編輯器，需額外預留數 GiB 記憶體。每批比對 40 張即時原尺寸 PNG，並測試編輯後立即預覽、延遲協作更新與八種特效。結果寫入 `test-results/preview-skia.json`。 |
 | `npm run test:save-race` | 第一筆儲存未完成時再次修改，關閉 Chromium 後讀回核對。另模擬 SDK 逾時，驗證部分儲存與人工復原。限本機測試站。舊版相容性套件也涵蓋儲存競態 |
 | `npm run test:faults` | 瀏覽器遺失、逾時、啟動、帶工作關機、復原讀取與重試。限本機測試站 |

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { getEventListeners, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { DesignAdapter } from '../src/adapter.js';
 import { Gateway } from '../src/gateway.js';
+import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { createHttpApp } from '../src/http.js';
 import { clientContext } from '../src/access.js';
 import { loadConfig } from '../src/config.js';
@@ -88,6 +89,35 @@ test('preview never mislabels corrupt or reordered images and drops cancelled ou
   const controller = new AbortController();
   adapter.preview = async () => {controller.abort();return reply(ids.map(id=>({id,data:png})));};
   await assert.rejects(g.preview!(input,controller.signal),{code:'CANCELLED'});
+});
+
+test('only an in-flight preview forwards cancellation to the upstream SDK', async () => {
+  for (const outcome of ['complete', 'failed', 'cancelled', 'already aborted']) {
+    const adapter = new HeadlessAdapter(loadConfig({}));
+    const caller = new AbortController();
+    const cancellations: unknown[] = [];
+    let calls = 0;
+    Object.assign(adapter, {prepareExecution:ok, client:{
+      close:async () => {},
+      callTool:async (_request:unknown, _schema:unknown, {signal}:{signal:AbortSignal}) => {
+        calls++;
+        // Like the SDK, keep the listener even after resolving the request.
+        signal.addEventListener('abort', () => cancellations.push(signal.reason));
+        if (outcome === 'cancelled') caller.abort('during export');
+        signal.throwIfAborted();
+        if (outcome === 'failed') throw Error('upstream timeout');
+        return reply([]);
+      },
+    }});
+    if (outcome === 'already aborted') caller.abort('before export');
+    const pending = adapter.preview({url,fileId,pageId}, ids, caller.signal, {scale:1,startedAt:performance.now()});
+    if (outcome === 'complete') await pending;
+    else await assert.rejects(pending, {code:outcome === 'already aborted' ? 'CANCELLED' : 'PREVIEW_TIMEOUT'});
+    assert.equal(getEventListeners(caller.signal,'abort').length,0);
+    caller.abort('after export');
+    assert.deepEqual(cancellations, outcome === 'cancelled' ? ['during export'] : []);
+    assert.equal(calls, outcome === 'already aborted' ? 0 : 1);
+  }
 });
 
 test('preview concurrency is bounded independently of the number of browser workers', () => {

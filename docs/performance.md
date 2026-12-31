@@ -6,6 +6,27 @@ The first README chart and table compare two routes through Better MCP (reads on
 
 ## Batch PNG previews
 
+### Single-editor concurrency and pixel readback
+
+We used one editor on the same six-vCPU host with Chromium 153, SwiftShader and stock Penpot 2.20.0. The fixture had 969 objects on 40 mobile boards (390 × 844). On `135bda4` we rotated the order of eight configurations over eight rounds. Each HTTP MCP request rendered 40 fresh 1× PNGs and included both permission and version checks. We also tested each configuration immediately after changing three boards. All 2,880 PNGs in these 72 batches had the expected order and dimensions and matched individual official `export_shape` calls by SHA-256.
+
+| One editor, 8 batches per configuration | Median · ms | Slowest · ms |
+|---|---:|---:|
+| One at a time | 2,286 | 2,701 |
+| Default concurrency 3 | 2,236.5 | 2,321 |
+| Concurrency 4 | 2,228.5 | 2,279 |
+| Submit all 40 together | 2,237 | 2,317 |
+| Refill each of 3 slots as it finishes | 2,249 | 2,455 |
+| Flush WebGL commands early | 2,224 | 2,300 |
+| Reuse one pixel buffer and read it immediately | 2,277 | 2,342 |
+| Local redraw experiment below | 1,375 | 1,412 |
+
+In a separate run of [the single-editor diagnostic](testing.md#isolated-penpot-2200), 40 calls to `shape.export` spent 1,673 of 1,705 ms inside the calls before they returned their Promises. Three rounds of WebGL2 timing gave a median of 1,035 ms for 40 full reads. Reading one pixel first took 1,057 ms across the batch and the subsequent full reads took 17 ms. Repeating a full read took 13 ms. The first read waits for queued drawing on this renderer. The second read is a same-surface control. A pixel buffer still has to supply the bytes before the synchronous export continues.
+
+We kept the native schedule. The concurrency and transfer changes saved at most 0.6% in median time. Local redraw depends on shader fingerprints, buffer layouts and exact dimensions and still missed one second. The diagnostic uses `npm run test:preview-skia -- --single` on an isolated site. It measures dispatch and readback only. The discarded scheduling and buffer prototypes are excluded.
+
+**Memory fix.** The MCP SDK kept abort listeners attached after requests completed, retaining upstream PNG responses. Each export now has its own signal. The adapter stops forwarding cancellation on either success or failure. In a fresh process we ran blocks of six batches in fixed, original, original, fixed order and forced Node garbage collection only between blocks. Summing post-collection heap growth across the two blocks per version gave 30.96 MiB for the original and 7.03 MiB with the fix. This measures retained Node heap. Chromium and peak process memory are outside that comparison. Median latency was 2,239 and 2,229.5 ms respectively.
+
 ### Experimental local redraw on 2.20.0
 
 **Test only. The shipped `preview_boards` path is unchanged.** The [experiment](../test/skia/benchmark.mjs) uses stock Penpot, WASM and Plugin builds. It temporarily intercepts WebGL2 calls on the editor canvas during export. Skia can composite an entire board after drawing a small object on a transparent 1024 × 1024 scratch surface. After checking the shaders, projection, vertices, indices, texture and blend state, the experiment scissors specific composites and clears to the object bounds plus two pixels. It also skips redundant clears of known transparent surfaces. All 40 images are rendered afresh at 1× on every call.
