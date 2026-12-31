@@ -69,9 +69,13 @@ test('a clean legacy reader can retry a short leftover budget without clearing a
   writer.open = writer.execute = async () => ok;
   let writerMs = 20_000;
   writer.flushPending = async () => { t.mock.timers.tick(writerMs); };
-  let buffered = false, reads = 0;
+  let buffered = false, reads = 0, probeMs = 0, evaluations = 0;
   const reader = adapterWith({pending:false, page:{isClosed:()=>false,
-    evaluate:async()=>({saved:true,buffered})}});
+    evaluate:async()=>{
+      evaluations++;
+      if (probeMs) await new Promise(r=>setTimeout(r,probeMs));
+      return {saved:true,buffered};
+    }}});
   reader.open = async () => ok;
   const adapters = [reader,writer];
   const gateway = new Gateway(() => adapters.shift()!,base,600_000,undefined,2,{
@@ -84,12 +88,21 @@ test('a clean legacy reader can retry a short leftover budget without clearing a
   await write();
   await assert.rejects(gateway.read(url),{code:'READ_TIMEOUT',outcomeUnknown:false});
   assert.equal(probe.mock.callCount(),0);
+  // A healthy browser can still take longer than the remaining 3 ms.
+  writerMs = 19_997;
+  probeMs = 5;
+  await write();
+  const late = await settle(t,gateway.read(url),5);
+  assert(late.error instanceof GatewayError && late.error.code === 'READ_TIMEOUT');
+  assert.equal((await gateway.pendingReviews()).count,0);
+  probeMs = 0;
   writerMs = 19_500;
   await write();
   const first = await settle(t, gateway.read(url), 50);
   assert(first.error instanceof GatewayError && first.error.code === 'READ_TIMEOUT' && !first.error.outcomeUnknown);
   assert.equal((await gateway.pendingReviews()).count, 0);
-  assert.equal(probe.mock.calls[0].arguments[0],500);
+  assert.deepEqual(probe.mock.calls.map(call=>call.arguments[0]),[3,500]);
+  assert.equal(evaluations,2,'do not poll when the full stable interval cannot fit');
   assert.equal(reads, 0);
   assert(reader['editor']!.needsSaveCheck);
   assert.deepEqual((await settle(t,gateway.read(url),50)).value, ok);
@@ -101,6 +114,43 @@ test('a clean legacy reader can retry a short leftover budget without clearing a
   assert.equal((await gateway.pendingReviews()).count, 1);
   buffered = false;
   assert.deepEqual(await settle(t,gateway.shutdown(),50), {value:undefined});
+});
+
+test('a real legacy probe failure or lost editor never becomes a clean read timeout', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  for (const lost of [false,true]) {
+    let closed = false;
+    const adapter = adapterWith({pending:false,page:{isClosed:()=>closed,evaluate:async()=>{
+      if (!lost) throw Error('CDP failed');
+      closed = true;
+      return never();
+    }}});
+    const {error} = await settle(t,adapter.flushPending(10),10);
+    assert(error instanceof GatewayError && error.code === 'SAVE_UNCONFIRMED' && error.outcomeUnknown);
+  }
+});
+
+test('an explicit session lost before dispatch cannot certify readiness or create a write hold', async () => {
+  const adapter = adapterWith({nativeSave:true, pending:false, page:{isClosed:()=>false},
+    devtools:{send:async()=>{adapter['session'] = undefined;}}});
+  let calls = 0;
+  Object.assign(adapter, {sessionRequired:true, session:{id:'fixture'}, client:{
+    close:async()=>{}, callTool:async()=>{
+      calls++;
+      return {content:[{type:'text', text:JSON.stringify({result:{fileId,ready:true,version:'2.20.0',nativeSave:true}})}]};
+    },
+  }});
+  assert.equal(await adapter['matches']({fileId,url}),false);
+  const gateway = new Gateway(()=>adapter,base,600_000,undefined,1,{clear(){},read:async()=>ok});
+  adapter.open = async () => ok;
+  // Disconnect between the last preparation step and the actual dispatch.
+  adapter.prepareExecution = async () => {};
+  const {documentHandle} = await gateway.open(url);
+  await assert.rejects(gateway.execute(documentHandle!,'edit'),{code:'PLUGIN_UNAVAILABLE',outcomeUnknown:false});
+  assert.equal(calls,1,'only the initial identity probe ran');
+  assert.equal(adapter['editor']!.pending,false);
+  assert.equal((await gateway.pendingReviews()).count,0);
+  await gateway.shutdown();
 });
 
 test('losing an explicit session during a save probe keeps reviewed discard available', async () => {

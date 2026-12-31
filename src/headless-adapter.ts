@@ -32,6 +32,7 @@ function rejectionCode(result: CallToolResult): string | undefined {
 interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; saveDeadline?: number; }
 const saveWaitMs = 30_000;
 const saveRecheckMs = 3_000;
+const legacyStableMs = 750;
 // The plugin can wait 30 s for layout before it enters the script. Allow
 // for timer granularity, but never infer a stall from the whole RPC duration.
 const slowStartMs = 29_500;
@@ -84,11 +85,12 @@ interface Editor {
 
 // Some CDP and Playwright calls ignore the page's default timeout when a
 // renderer freezes. A local deadline stops waiting, without retrying the call.
+class LocalTimeout extends Error {}
 async function within<T>(ms: number, task: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([task, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('The page stopped responding')), Math.max(1, ms));
+      timer = setTimeout(() => reject(new LocalTimeout('The page stopped responding')), Math.max(1, ms));
     })]);
   } finally { clearTimeout(timer); }
 }
@@ -472,12 +474,14 @@ export class HeadlessAdapter implements DesignAdapter {
   private async matches(target: DocumentTarget) {
     await this.upstream();
     if (!this.pluginConnected()) return false;
+    const session = this.session;
     const result = await this.call('execute_code', { code: `return {
       fileId: penpot.currentFile?.id, pageId: penpot.currentPage?.id,
       ready: typeof penpotMgmt==="undefined" || !penpotMgmt || penpotMgmt.workspace.status==="ready",
       version:penpot.version, nativeSave: typeof penpot.waitForSave==="function"
     };` });
-    if (result.isError) return false;
+    // The relay can disconnect while Chromium discards the console entries.
+    if (result.isError || (this.explicit && session !== this.session)) return false;
     const text = result.content.find(c => c.type === 'text');
     if (text?.type!=='text') return false;
     let data;
@@ -512,7 +516,11 @@ export class HeadlessAdapter implements DesignAdapter {
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Use read_document and review any pending recovery.', true);
     if (editor.lost || !editor.ready) return;
     if (editor.nativeSave) {
-      if (!editor.saveStuck && !editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
+      if (!editor.saveStuck && !editor.pending && !editor.saves.size && !editor.saveFailed) {
+        // A fresh tab starts with needsSaveCheck set, even if it lost its
+        // session after the identity probe and never received a script.
+        if (!editor.needsSaveCheck || (this.explicit && !this.session && !editor.saveActivity)) return;
+      }
       // A thrown script can have made edits before skipping the official
       // handler's final await. Only a fresh successful, same-workspace
       // no-op can supply that missing native save barrier.
@@ -581,17 +589,24 @@ export class HeadlessAdapter implements DesignAdapter {
         } else if (now < deadline) {
           // An unresponsive renderer cannot advance its debounce timers.
           stable += Math.min(100, now - last);
-          if ((!editor.needsSaveCheck && !editor.pending) || stable >= 750) {
+          if ((!editor.needsSaveCheck && !editor.pending) || stable >= legacyStableMs) {
             editor.needsSaveCheck = false;
             editor.pending = false;
             return;
           }
+          // No amount of further polling can complete the stable interval.
+          if (idleRead && deadline - now <= legacyStableMs - stable) break;
         }
         last = now;
         activity = editor.saveActivity;
         if (now < deadline) await new Promise(r => setTimeout(r, Math.min(50, deadline - now)));
       }
-    } catch { idleRead = false; }
+    } catch (error) {
+      // A short read budget can expire mid-probe on a healthy idle tab.
+      // A real evaluation failure or browser loss still requires review.
+      this.observeLoss();
+      if (!(error instanceof LocalTimeout) || deadline - last > legacyStableMs - stable) idleRead = false;
+    }
     if (idleRead && editor === this.editor && !editor.lost && !editor.pending && !editor.saveFailed && !editor.saves.size && !editor.saveActivity)
       throw new GatewayError('READ_TIMEOUT', 'The read deadline expired while checking an idle editor. Try reading again.');
     throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Inspect read_document and review any pending recovery. Do not replay the edit.', true);
@@ -716,10 +731,13 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     await this.prepareExecution(target);
     const editor = this.editor!;
     const previous = { pending:editor.pending, needsSaveCheck:editor.needsSaveCheck };
+    const activity = editor.saveActivity;
     editor.needsSaveCheck = true; editor.pending = true;
     let result: CallToolResult;
     try { result = await this.checkedCall(target, code, 'page', {onTimeout}); }
     catch (error) {
+      if (error instanceof GatewayError && error.code === 'PLUGIN_UNAVAILABLE' && editor.saveActivity === activity)
+        Object.assign(editor, previous);
       // The native wait can reject now and attach affected IDs only to the
       // next response. Ask once on the original tab without replaying code.
       if (error instanceof GatewayError && error.code === 'CHANGES_ROLLED_BACK' && !error.details &&
@@ -733,7 +751,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     }
     const rejection = rejectionCode(result);
     if (rejection === 'PLUGIN_UNAVAILABLE' || rejection === 'BUSY' || rejection === 'DOCUMENT_CONTEXT_CHANGED') {
-      Object.assign(editor, previous);
+      if (editor.saveActivity === activity) Object.assign(editor, previous);
       // The server refused before dispatch. Do not run a second call or
       // attempt to correct ambiguity by choosing another session.
       if (rejection === 'PLUGIN_UNAVAILABLE' && !editor.pending && !editor.saves.size && !editor.saveFailed)
