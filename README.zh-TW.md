@@ -187,6 +187,6 @@ npm run package:linux
 
 ## 致謝
 
-感謝 [Mustafa ÖZTÜRK（@bymustfa）](https://github.com/bymustfa) 在 [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1) 回報文件 handle 耗盡及 Chromium 停止回應的問題，提供修正與回歸測試，也提出批次 PNG 預覽和編輯器復原的方案。
+感謝 [Mustafa ÖZTÜRK（@bymustfa）](https://github.com/bymustfa) 在 [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1) 回報文件 handle 耗盡及 Chromium 停止回應的問題，提供修正與回歸測試，也提出批次 PNG 預覽、儲存失敗時附警告的讀取方式和編輯器復原方案。
 
 本專案採用 [MIT 授權](LICENSE)。Penpot 和相依套件保留各自授權。

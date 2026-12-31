@@ -217,10 +217,14 @@ export class Gateway implements GatewayApi {
         const result = await this.reader!.read(target, options);
         const recovery = this.journal?.currentBlock(target.fileId);
         if (!recovery) return result;
+        const notice = recovery.reason === 'SAVE_UNCONFIRMED' ? {
+          recovery, unsavedEdits: true,
+          warning: 'Recent edits may be missing from this saved version. Editing is paused. Review the saved data before resuming.',
+        } : { recovery };
         const content = [...result.content];
         const part = content[0];
-        if (part?.type === 'text') content[0] = { ...part, text: encodeReadOutput({ ...JSON.parse(part.text), recovery }) };
-        return { ...result, content, _meta: { ...result._meta, recovery } };
+        if (part?.type === 'text') content[0] = { ...part, text: encodeReadOutput({ ...JSON.parse(part.text), ...notice }) };
+        return { ...result, content, _meta: { ...result._meta, ...notice } };
       }));
   }
   async pendingReviews() {

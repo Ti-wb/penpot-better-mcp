@@ -92,15 +92,21 @@ export class DocumentWorker {
       return this.diagnostics.run(operation, queuedAt, queuedAhead, async () => {
         if (job) checkCancelled(job);
         const blocked = this.recovery && await this.recovery.journal.lookup(this.recovery.fileId);
-        if (!blocked) await this.queue.switchTo(this);
-        else if (operation !== 'read_document' && operation !== 'close_document')
+        if (!blocked) {
+          // The previous writer can belong to another client. Only a saved
+          // read may cross a failed save, after that writer has paused the file.
+          try {
+            await this.queue.switchTo(this);
+            if (!usesEditor || operation === 'apply_changes') await this.drainEditor();
+          } catch (error) {
+            if (operation !== 'read_document' || !(error instanceof GatewayError) ||
+                error.code !== 'SAVE_UNCONFIRMED' || !error.outcomeUnknown ||
+                this.recovery?.journal.currentBlock(this.recovery.fileId)?.reason !== error.code) throw error;
+          }
+        } else if (operation !== 'read_document' && operation !== 'close_document')
           await this.recovery!.journal.assertReady(this.recovery!.fileId);
 
-        // The save barrier belongs to the earlier edit. Never cancel that save.
-        if (!usesEditor || operation === 'apply_changes') {
-          if (!blocked) await this.drainEditor();
-          return this.protect(run);
-        }
+        if (!usesEditor || operation === 'apply_changes') return this.protect(run);
         return this.protect(() => this.scheduler ? this.scheduler.run(operation, run, wait) : run());
       }, this.scheduler?.id);
     }, waiting).catch(error => {

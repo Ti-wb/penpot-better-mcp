@@ -10,6 +10,7 @@ import { retryRead, TemporaryReadFailure } from '../src/read-retry.js';
 import { BackendReader } from '../src/backend-reader.js';
 import { parseDocument } from '../src/document.js';
 import { Gateway } from '../src/gateway.js';
+import { clientContext } from '../src/access.js';
 import type { DesignAdapter } from '../src/adapter.js';
 import { Diagnostics } from '../src/diagnostics.js';
 import { GatewayError } from '../src/errors.js';
@@ -394,10 +395,50 @@ test('saved reads launch no browser, share the write/save queue and allow other 
     await g.read(url(3));assert(seen.includes('read:'+id(3)));assert(!seen.includes('write'));
     release.resolve();await Promise.all([write,read,fill]);
     assert.deepEqual(seen.slice(-5),['write','flush:'+id(1),'read:'+id(1),'flush:'+id(1),'fill']);
-    const reads=seen.length;adapters.get(id(1))!.flushPending=async()=>{throw new GatewayError('SAVE_UNCONFIRMED','uncertain',true);};
-    await assert.rejects(g.read(url()),code('SAVE_UNCONFIRMED'));assert.equal(seen.length,reads);
+    const reads=seen.length;adapters.get(id(1))!.flushPending=async()=>{throw new GatewayError('AUTH_REQUIRED','login');};
+    await assert.rejects(g.read(url()),code('AUTH_REQUIRED'));assert.equal(seen.length,reads);
     await assert.rejects(g.read(url().replace(base,'https://evil.example')),code('SITE_NOT_ALLOWED'));
   }finally{release.resolve();await g.shutdown();}
+});
+
+test('the first read across a failed save returns labelled saved data and keeps writes paused', async t => {
+  for (const crossClient of [false, true]) {
+    let flushes = 0, reads = 0, denied = false;
+    const g = new Gateway(() => {
+      let dirty = false;
+      return { ...adapter(), execute: async () => { dirty = true; return ok; }, flushPending: async () => {
+        if (!dirty) return;
+        flushes++;
+        throw new GatewayError('SAVE_UNCONFIRMED', 'uncertain', true);
+      } };
+    }, base, 60000, undefined, 2, {
+      clear() {}, readFill: async () => assert.fail('a saved fill must stay blocked'),
+      read: async () => {
+        if (denied) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'no access');
+        reads++;
+        return { content: [{ type:'text', text: JSON.stringify({consistency:'saved', snapshotId:'a'.repeat(64)}) }] };
+      },
+    });
+    t.after(() => g.shutdown());
+    const handle = (await g.open(url())).documentHandle!;
+    await g.execute(handle, 'edit', 'deferred');
+    const first = await (crossClient ? clientContext.run('reader', () => g.read(url())) : g.read(url()));
+    const body = data(first);
+    assert.equal(body.consistency, 'saved');
+    assert.equal(body.unsavedEdits, true);
+    assert.match(body.warning, /may be missing/i);
+    assert.equal(body.recovery.reason, 'SAVE_UNCONFIRMED');
+    assert.deepEqual(first._meta?.recovery, body.recovery);
+    assert.equal(first._meta?.unsavedEdits, true);
+    assert.deepEqual(data(await g.read(url())), body);
+    assert.equal(flushes, 1);
+    assert.equal(reads, 2);
+    await assert.rejects(g.execute(handle, 'more'), code('RECOVERY_REQUIRED'));
+    await assert.rejects(g.exportSavedFill(url(), id(10)), code('RECOVERY_REQUIRED'));
+    assert.equal(data(await g.read(url(3))).unsavedEdits, undefined);
+    denied = true;
+    await assert.rejects(g.read(url()), code('DOCUMENT_UNAVAILABLE'));
+  }
 });
 
 test('a subpath scopes RPC calls, path cookies and generated links together', async()=>{
