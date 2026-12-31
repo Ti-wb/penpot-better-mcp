@@ -73,14 +73,17 @@ Instrumented calls emit JSON lines to stderr. Standard output belongs to MCP in 
 | `queueMs`, `queuedAhead` | Same-file queue wait and pending work on arrival |
 | `workerWaitMs` | Waiting for browser capacity or reclamation |
 | `activationMs` | Initialization/page switching, excluding nested upstream, save, and cleanup time |
-| `upstreamMs`, `upstreamCalls` | MCP round-trip time/count, including serialization, network, Plugin execution and native saving |
+| `upstreamMs`, `upstreamCalls` | MCP time excluding `renderMs`. The count includes all RPCs, including native preview exports |
+| `renderMs` | Native preview export RPC time including layout, transport and encoding. Snapshot hits perform only a context check counted in `upstreamMs` |
+| `previewSource`, `scale`, `requestedBoards`, `returnedBoards`, `failedBoards` | Preview output source (`live`, `snapshot`, `none`), scale and counts after access and snapshot revalidation. An interrupted batch returns zero images |
+| `pngBytes`, `imageBytes` | Total and per-image PNG bytes in response order before base64 encoding |
 | `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | Direct HTTP and decoding time including backoff, attempts including [read retries](browserless-reads.md#temporary-outages), completed body bytes and validated 304 hits. Separate Playwright sign-in checks are excluded from the attempt count |
 | `saveMs`, `cleanupMs` | Save confirmation and resource cleanup, without double-counting cleanup |
 | `totalMs` | Includes queue time. Excludes frontend HTTP transport and agent thinking |
 | `responseContentBytes` | UTF-8 size of content text or base64 before transport framing |
 | `connectionProbeRetries` | Read-only connection probe retries |
 
-Phases do not double-count time. `BUSY` is logged before queue admission. HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation. Only unexpected losses emit `editor_lost`.
+Phases do not double-count time. `BUSY` is logged before queue admission. HTTP authentication/schema failures are outside these operation logs. Lifecycle events (`browser_started`, `editor_ready`, `page_selected`, `editor_lost`, `browser_closed`) include Node RSS, excluding Chromium. `idle_reclaim` and `worker_eviction` identify reclamation. `ageMs` measures time since the editor page was created at readiness, stalls, loss, recycling and browser closure. Closure `reason` identifies reclamation, slow startup, loss, forced shutdown, explicit close or restart. Age does not trigger a reload.
 
 For guarded Plugin scripts that return JSON, `waitMs` estimates the time from dispatch to script entry, including transport and layout. `scriptMs` measures the script itself. When either reaches 29.5 seconds, diagnostics report `editor_stalled` for a delayed start or `slow_script` for a long script. Only a delayed start schedules a reload. Binary responses stay on the native image path. Once saving is confirmed and the browser has closed, the worker records `editor_recycled` with reason `slow_start`, including when idle or capacity reclamation ran first. Saved reads never trigger a reload.
 

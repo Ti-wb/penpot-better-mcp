@@ -73,14 +73,17 @@ flowchart LR
 | `queueMs`, `queuedAhead` | 同檔佇列等待時間與抵達時待完成數量 |
 | `workerWaitMs` | 等待瀏覽器容量或回收 |
 | `activationMs` | 初始化／切頁，扣除其內部上游、儲存與清理時間 |
-| `upstreamMs`, `upstreamCalls` | MCP 往返時間／次數，含序列化、網路、Plugin 執行與原生儲存 |
+| `upstreamMs`, `upstreamCalls` | MCP 往返時間扣除 `renderMs`，次數包含原生預覽匯出呼叫 |
+| `renderMs` | 原生預覽匯出呼叫耗時，含排版、傳輸與編碼。重用快照時只核對工作區，計入 `upstreamMs` |
+| `previewSource`、`scale`、`requestedBoards`、`returnedBoards`、`failedBoards` | 圖片來源（`live`、`snapshot`、`none`）、比例及通過權限與版本重驗後的張數。整批中斷時回傳張數為零 |
+| `pngBytes`、`imageBytes` | Base64 編碼前的 PNG 總位元組數和依回傳順序排列的每張大小 |
 | `backendMs`, `backendCalls`, `backendBytes`, `cacheRevalidations` | 後端 HTTP 與解碼時間（含等待）、直接請求次數（含[重試](browserless-reads.zh-TW.md#連線暫時失敗)，不含 Playwright 登入檢查）、完整下載的本文大小與驗證成功的 304 次數 |
 | `saveMs`, `cleanupMs` | 儲存確認與資源清理，不重複計算清理時間 |
 | `totalMs` | 包含排隊，不含前端 HTTP 傳輸或 Agent 思考時間 |
 | `responseContentBytes` | content 文字／base64 的 UTF-8 大小，不是完整傳輸大小 |
 | `connectionProbeRetries` | 唯讀連線探測次數，不是寫入重試 |
 
-各階段不重複計時。`BUSY` 在進佇列前記錄。HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分，只有非預期遺失才記錄 `editor_lost`。
+各階段不重複計時。`BUSY` 在進佇列前記錄。HTTP 認證／schema 錯誤不屬於這些操作紀錄。生命週期事件（`browser_started`、`editor_ready`、`page_selected`、`editor_lost`、`browser_closed`）包含 Node RSS，不含 Chromium。回收以 `idle_reclaim`／`worker_eviction` 區分。編輯器就緒、停滯、遺失、回收或關閉瀏覽器時，`ageMs` 表示自分頁建立經過的毫秒數。關閉時的 `reason` 區分回收、慢啟動、遺失、強制關閉、主動關閉及重啟。存活時間不會觸發重載。
 
 針對回傳 JSON 且有工作區檢查的外掛腳本，`waitMs` 估算派送到腳本開始前的時間，包含傳輸與排版。`scriptMs` 計算腳本本身的執行時間。任一項達 29.5 秒就會記錄診斷事件。開始前等待過長會記為 `editor_stalled`，只有腳本本身耗時則記為 `slow_script`。僅前者安排重建。二進位圖片維持原生回傳方式。確認儲存並關閉舊瀏覽器後，會記錄 `editor_recycled` 與原因 `slow_start`，包含閒置或容量回收先發生的情況。讀取已儲存資料不會觸發重建。
 

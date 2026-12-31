@@ -38,6 +38,7 @@ const stats = (values: number[]) => { const a = values.toSorted((a,b) => a-b); r
 const records = (await readFile('test-results/diagnostics.ndjson', 'utf8')).trim().split('\n').map(line => JSON.parse(line));
 assert(records.some(r => r.event === 'browser_started')); assert.equal(records.filter(r => r.event === 'browser_closed').length, 2);
 assert(records.some(r => r.event === 'request' && r.operation === 'execute_code' && r.responseContentBytes >= 1024*1024));
-for (const r of records.filter(r => r.event === 'request')) assert(r.activationMs + r.upstreamMs + r.saveMs + r.cleanupMs <= r.totalMs - r.queueMs + 1);
+for (const r of records.filter(r => r.event === 'request')) assert(r.activationMs + r.upstreamMs + r.renderMs + r.saveMs + r.cleanupMs <= r.totalMs - r.queueMs + 1);
+for (const r of records.filter(r=>r.event==='browser_closed')) assert(r.ageMs>0 && r.reason==='shutdown');
 const report = {at:new Date().toISOString(),status:'passed',site:targets.base,method:'ABBA, 200 warm reads and 20 synthetic 1 MiB results per mode; cold starts and warm-up excluded',warm:{enabled:stats(samples.enabled),disabled:stats(samples.disabled)},large:{enabled:stats(large.enabled),disabled:stats(large.disabled)}};
 await writeFile('test-results/diagnostics.json', JSON.stringify(report,null,2)); console.log(JSON.stringify(report,null,2));

@@ -64,6 +64,8 @@ export async function delayedStart(config: Config, url: string) {
     assert(page.isClosed());
     assert.deepEqual(events.map(e=>e.event).filter(e=>['browser_started','browser_closed','editor_recycled'].includes(String(e))),
       ['browser_started','browser_closed','editor_recycled','browser_started']);
+    const recycled = events.find(e=>e.event==='editor_recycled');
+    assert(recycled?.reason==='slow_start' && Number(recycled.ageMs)>=29_500);
     console.log('PASS delayed script delivery restarts Chromium after saving once, preserves the handle and resets storage',
       {waitMs:stall.waitMs, scriptMs:stall.scriptMs});
   } finally {

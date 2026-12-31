@@ -18,6 +18,7 @@ export interface DesignAdapter {
   readonly retirementPending?: boolean;
   /** A completed plugin call spent the layout deadline waiting to start. */
   readonly stalled?: boolean;
+  readonly editorOpenedAt?: number;
   /** Cache eviction hint only. Every read still checks with the server. */
   onSaveRequest?(invalidate:(fileId:string)=>void):void;
   readonly editorStatus?: 'ready' | 'offline' | 'starting' | 'idle';

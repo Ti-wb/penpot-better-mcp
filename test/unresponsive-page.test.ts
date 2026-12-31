@@ -13,8 +13,8 @@ const url = base + '/?screen=workspace&team-id=11111111-1111-4111-8111-111111111
 // Chromium never answers these calls once a page has crashed or frozen.
 const never = () => new Promise<never>(() => {});
 const ok = {content: [{type: 'text' as const, text: '{}'}]};
-function adapterWith(editor: Record<string, unknown>) {
-  const adapter = new HeadlessAdapter(loadConfig({}));
+function adapterWith(editor: Record<string, unknown>, diagnostics?: Diagnostics) {
+  const adapter = new HeadlessAdapter(loadConfig({}), diagnostics);
   Object.assign(adapter, {client: {callTool: async () => ok, close: async () => {}}, browser: {isConnected: () => true, close: async () => {}},
     context: {close:async()=>{}},
     editor: {target: {fileId: 'file'}, file: {epoch: 0, handles: 1}, ready: true, nativeSave: false, lost: false, lostWrites: false, pending: true, saves: new Set(),
@@ -30,6 +30,20 @@ async function settle(t: test.TestContext, promise: Promise<unknown>, tick = 100
   await new Promise(resolve => setImmediate(resolve));
   assert(done, 'the call never settled'); return result as Promise<{value?: unknown; error?: unknown}>;
 }
+
+test('editor age and closure reasons distinguish stalls from ordinary reclamation', async t => {
+  t.mock.method(performance,'now',()=>10_000);
+  const events: Record<string,unknown>[] = [];
+  const diagnostics = new Diagnostics(event=>events.push(event));
+  for (const operation of ['worker_eviction','idle_reclaim','shutdown','execute_code'] as const) {
+    const adapter = adapterWith({openedAt:1000,stalled:operation==='execute_code',nativeSave:true,
+      pending:false,needsSaveCheck:false,page:{isClosed:()=>false}},diagnostics);
+    await diagnostics.run(operation,performance.now(),0,()=>adapter.close());
+    const closed = events.find(e=>e.operation===operation && e.event==='browser_closed');
+    assert.equal(closed?.ageMs,9000);
+    assert.equal(closed?.reason,operation==='execute_code' ? 'slow_start' : operation);
+  }
+});
 
 test('a crashed page cannot hold a finished call in console cleanup', async t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});

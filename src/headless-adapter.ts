@@ -30,7 +30,7 @@ function rejectionCode(result: CallToolResult): string | undefined {
   } catch { return undefined; }
 }
 
-interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; saveDeadline?: number; }
+interface TaskOptions { previewSignal?: AbortSignal; rendering?: boolean; onTimeout?: OnTimeout; saveDeadline?: number; }
 const saveWaitMs = 30_000;
 const saveRecheckMs = 3_000;
 const legacyStableMs = 750;
@@ -69,6 +69,7 @@ function decodePluginResult(result: CallToolResult, marker: string, elapsedMs: n
 }
 
 interface Editor {
+  openedAt: number;
   target: DocumentTarget;
   file: FileState;
   page: Page;
@@ -123,6 +124,7 @@ export class HeadlessAdapter implements DesignAdapter {
   // A newly created context can be ready before its first page exists.
   get retirementPending() { return !!this.browser && (!this.context || !!this.editor?.lost); }
   get stalled() { return !!this.editor?.stalled; }
+  get editorOpenedAt() { return this.editor?.openedAt; }
 
   get editorStatus() {
     return !this.editor ? 'idle' as const : this.editor.lost ? 'offline' as const :
@@ -162,7 +164,7 @@ export class HeadlessAdapter implements DesignAdapter {
   }
 
   private markLost(editor: Editor) {
-    if (!editor.lost && (this.editor === editor || editor.pending)) this.diagnostics.lifecycle('editor_lost');
+    if (!editor.lost && (this.editor === editor || editor.pending)) this.diagnostics.lifecycle('editor_lost', false, undefined, editor.openedAt);
     if (editor.pending) {
       // All handles for this file share an epoch. Reopening with a new handle
       // permits readback; no old handle can silently acknowledge lost writes.
@@ -202,7 +204,7 @@ export class HeadlessAdapter implements DesignAdapter {
 
   private call(name: string, args: Record<string, unknown>, options: TaskOptions = {}): Promise<CallToolResult> {
     this.diagnostics.count('upstreamCalls');
-    return this.diagnostics.span('upstreamMs', () => this.upstreamCall(name, args, options));
+    return this.diagnostics.span(options.rendering ? 'renderMs' : 'upstreamMs', () => this.upstreamCall(name, args, options));
   }
 
   private async upstreamCall(name: string, args: Record<string, unknown>, options: TaskOptions = {}): Promise<CallToolResult> {
@@ -399,7 +401,7 @@ export class HeadlessAdapter implements DesignAdapter {
         this.bridgeToken = randomBytes(32).toString('hex');
       }
       const page = await this.context!.newPage();
-      const editor: Editor = { target, file: binding.file, page, ready: false, nativeSave: false, lost: false, lostWrites: false,
+      const editor: Editor = { target, file: binding.file, page, openedAt:performance.now(), ready: false, nativeSave: false, lost: false, lostWrites: false,
         pending: false, saves: new Set(), saveActivity: 0, saveFailed: false, needsSaveCheck: true };
       this.editor = editor;
       page.on('close', () => this.markLost(editor));
@@ -413,7 +415,7 @@ export class HeadlessAdapter implements DesignAdapter {
       if (await login.isVisible()) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session expired. Run ./setup login or renew the manual login.');
       await this.connectPlugin(editor);
       editor.ready = true;
-      this.diagnostics.lifecycle('editor_ready');
+      this.diagnostics.lifecycle('editor_ready', false, undefined, editor.openedAt);
     } catch (error) {
       // A failed editor initialization has dispatched no user code. Roll it
       // back immediately; an unloaded page cannot supply a saved indicator.
@@ -680,7 +682,7 @@ return gatewayValue;` }, options);
     let {result} = decoded;
     if (timing && this.editor?.ready && !this.editor.lost && !result.isError) {
       const stalled = timing.waitMs >= slowStartMs;
-      this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', false, timing);
+      this.diagnostics.lifecycle(stalled ? 'editor_stalled' : 'slow_script', false, timing, this.editor.openedAt);
       if (stalled) {
         this.editor.stalled = true;
         result = {...result, _meta:{...result._meta, editorStalled:true}};
@@ -819,7 +821,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const cancel = () => request.abort(signal.reason);
     signal.addEventListener('abort', cancel, {once:true});
     try {
-      const result = await this.checkedCall(target, code, 'page', {previewSignal:request.signal});
+      const result = await this.checkedCall(target, code, 'page', {previewSignal:request.signal, rendering:ids.length > 0});
       this.assertCertain(target);
       return result;
     } finally {
@@ -851,6 +853,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
       }
     }
     const editor = this.editor;
+    const reason = editor?.lost ? 'lost' : editor?.stalled ? 'slow_start' : undefined;
     if (editor && force) this.markLost(editor);
     this.editor = undefined;
     if (editor) this.pruneFile(editor.target.fileId, editor.file);
@@ -871,7 +874,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     if (client) await finish(client.close());
     if (browser && (await closed || !browser.isConnected())) {
       this.browser = undefined;
-      this.diagnostics.lifecycle('browser_closed', force);
+      this.diagnostics.lifecycle('browser_closed', force, reason && {reason}, editor?.openedAt);
     }
     if (saveError) throw saveError;
     if (this.browser) throw new GatewayError('BROWSER_CLOSE_FAILED', 'The previous browser is still closing. Wait before retrying.');

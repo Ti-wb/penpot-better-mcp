@@ -10,6 +10,7 @@ import { createHttpApp } from '../src/http.js';
 import { clientContext } from '../src/access.js';
 import { loadConfig } from '../src/config.js';
 import { GatewayError } from '../src/errors.js';
+import { Diagnostics } from '../src/diagnostics.js';
 import { rootId, type Snapshot } from '../src/changes.js';
 import { previewCode, previewSchema } from '../src/preview.js';
 import { body, data } from './support.js';
@@ -20,7 +21,7 @@ const ids = [randomUUID(),randomUUID()];
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAkCAYAAAA5DDySAAAABHNCSVQICAgIfAhkiAAAAGVJREFUaIHt0EERwCAAwDDAGQ4wjqYhI481Cnqd9+xv/NjSAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdID2AKFiAqXzylbmAAAAAElFTkSuQmCC';
 const ok = async () => ({content:[]});
 const reply = (result:unknown) => ({content:[{type:'text' as const,text:JSON.stringify({result})}]});
-async function fixture(t:test.TestContext) {
+async function fixture(t:test.TestContext, diagnostics?: Diagnostics) {
   const log:string[] = [];
   const snapshot:Snapshot = {fileId,pageId,session:Symbol(),snapshotId:'a'.repeat(64),revn:1,vern:0,version:67,
     objects:Object.fromEntries(ids.map(id => [id,{id,type:'frame',width:64,height:36}]))};
@@ -31,7 +32,7 @@ async function fixture(t:test.TestContext) {
     preview:async (_, boards) => { log.push('preview'); return reply(boards.map(id => ({id,data:png}))); },
   };
   let allowed = true;
-  const gateway = new Gateway(() => adapter, site, 600000, undefined, 1, {
+  const gateway = new Gateway(() => adapter, site, 600000, diagnostics, 1, {
     clear() {}, read:ok, changes:{writeMode:'auto', submit:async () => assert.fail('no writes'), snapshot:async () => {
       log.push('read');
       if (!allowed) throw new GatewayError('EDIT_DENIED','Revoked');
@@ -63,6 +64,25 @@ test('preview validates IDs and pixel budgets before dispatch and respects crede
   assert.equal(invalid.isError,true);
   assert.deepEqual(body(invalid).boards.map((b:{error:string})=>b.error),['BOARD_TOO_LARGE','NOT_BOARD','NOT_BOARD','BOARD_NOT_FOUND']);
   assert(!log.includes('preview'));
+});
+
+test('diagnostics count only released PNGs, including partial batches and snapshot hits', async t => {
+  const events: Record<string,unknown>[] = [];
+  const {gateway:g,input,adapter,revoke} = await fixture(t,new Diagnostics(event=>events.push(event)));
+  const options = {...input,scale:0.5,reuse:'snapshot'} as const;
+  await g.preview!(options);
+  await g.preview!(options);
+  await g.preview!({...input,boardIds:[ids[1],randomUUID()]});
+  const render = adapter.preview!;
+  adapter.preview = async (...args)=>{revoke();return render(...args);};
+  await assert.rejects(g.preview!(input),{code:'EDIT_DENIED'});
+  const requests = events.filter(e=>e.operation==='preview_boards' && e.event==='request');
+  const n = Buffer.from(png,'base64').length;
+  assert.deepEqual(requests.map(e=>[e.previewSource,e.scale,e.requestedBoards,e.returnedBoards,e.failedBoards,e.pngBytes,e.imageBytes]),[
+    ['live',0.5,2,2,0,n*2,[n,n]], ['snapshot',0.5,2,2,0,n*2,[n,n]], ['live',1,2,1,1,n,[n]], ['none',1,2,0,2,0,[]],
+  ]);
+  const logs = JSON.stringify(events);
+  for (const secret of [site,fileId,pageId,input.documentHandle,...ids,png,'a'.repeat(64)]) assert(!logs.includes(secret));
 });
 
 test('preview checks the saved version and permission on both sides of one plugin task', async t => {

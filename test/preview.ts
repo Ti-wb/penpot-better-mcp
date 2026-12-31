@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { BackendReader } from '../src/backend-reader.js';
 import { Gateway } from '../src/gateway.js';
+import { Diagnostics } from '../src/diagnostics.js';
 import { HeadlessAdapter } from '../src/headless-adapter.js';
 import { createHttpApp } from '../src/http.js';
 import { body, data, loadFixture } from './support.js';
@@ -14,7 +15,11 @@ import { body, data, loadFixture } from './support.js';
 const count = 40;
 const {config,targets} = await loadFixture({localOnly:true});
 const url = targets.files[0].url, token = randomUUID();
-const gateway = new Gateway(() => new HeadlessAdapter(config), targets.base, 600_000, undefined, 1, new BackendReader(config));
+const events: Record<string,unknown>[] = [];
+const diagnostics = new Diagnostics(event=>{
+  if (event.operation==='preview_boards' && event.event==='request') events.push(event);
+});
+const gateway = new Gateway(() => new HeadlessAdapter(config,diagnostics), targets.base, 600_000, diagnostics, 1, new BackendReader(config,diagnostics));
 const server = createHttpApp(gateway, token).listen(0,'127.0.0.1');
 const client = new Client({name:'preview',version:'1'});
 const call = async (name: string, args: Record<string, unknown>) =>
@@ -43,6 +48,11 @@ try {
   const start = performance.now();
   const batch = await preview(ids,version);
   const batchMs = Math.round(performance.now()-start);
+  const live = events.at(-1)!;
+  assert(Number(live.renderMs) > 0 && live.previewSource==='live' && live.returnedBoards===count);
+  assert.equal(live.pngBytes,batch.content.reduce((sum,b)=>sum+(b.type==='image' ? Buffer.byteLength(b.data,'base64') : 0),0));
+  const phases = ['activationMs','renderMs','upstreamMs','saveMs','cleanupMs','backendMs','workerWaitMs','queueMs'];
+  assert(phases.reduce((sum,key)=>sum+Number(live[key]),0) <= Number(live.totalMs)+1);
   const {boards,snapshotId} = data(batch);
   assert.equal(snapshotId,version);
   assert.equal(batch.content.length,count+1);
@@ -104,6 +114,10 @@ try {
   const replay = await preview(ids,version,reuse);
   const replayMs = Math.round(performance.now()-replayStart);
   assert.equal(data(replay).source,'snapshot');
+  const hit = events.at(-1)!;
+  assert.equal(hit.previewSource,'snapshot');
+  assert.equal(hit.renderMs,0);
+  assert.equal(hit.pngBytes,live.pngBytes);
   assert.equal(data(replay).capturedAt,data(capture).capturedAt);
   assert.deepEqual(replay.content.slice(1),batch.content.slice(1));
   console.log('PASS verified replay of the same saved batch',{replayMs});

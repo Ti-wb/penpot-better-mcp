@@ -187,6 +187,6 @@ The bundle and SHA-256 checksum are written to `test-results/`. See [testing](do
 
 ## Acknowledgements
 
-Thanks to [Mustafa ÖZTÜRK (@bymustfa)](https://github.com/bymustfa) for reporting handle exhaustion and Chromium stalls, contributing fixes and regression tests, and proposing batch PNG previews, save reply budgets, flushing ongoing layout changes, labelled reads after save failures and recovery from editor stalls in [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1).
+Thanks to [Mustafa ÖZTÜRK (@bymustfa)](https://github.com/bymustfa) for reporting handle exhaustion and Chromium stalls, contributing fixes and regression tests, and proposing batch PNG previews, render and editor lifetime diagnostics, save reply budgets, flushing ongoing layout changes, labelled reads after save failures and recovery from editor stalls in [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1).
 
 [MIT License](LICENSE). Penpot and other dependencies retain their own licenses.

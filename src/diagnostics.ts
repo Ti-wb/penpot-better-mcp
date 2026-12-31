@@ -4,11 +4,20 @@ import type { Plan } from './changes.js';
 import { GatewayError } from './errors.js';
 
 export type Operation = 'create_file' | 'gateway_status' | 'list_documents' | 'read_document' | 'open_document' | 'open_page' | 'inspect_document' | 'apply_changes' | 'execute_code' | 'flush_document' | 'export_shape' | 'preview_boards' | 'export_saved_fill' | 'close_document' | 'high_level_overview' | 'penpot_api_info' | 'idle_reclaim' | 'worker_eviction' | 'shutdown';
-type Phase = 'activationMs' | 'upstreamMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs';
+type Phase = 'activationMs' | 'upstreamMs' | 'renderMs' | 'saveMs' | 'cleanupMs' | 'workerWaitMs' | 'backendMs';
 type Lifecycle = 'browser_started' | 'browser_closed' | 'editor_ready' | 'editor_lost' | 'page_selected' | 'rescue_save_observed' | 'rescue_no_pending' | 'rescue_unconfirmed'
   | 'editor_stalled' | 'slow_script' | 'editor_recycled' | 'save_unconfirmed' | 'save_pending';
 type RecordSink = (record: Record<string, unknown>) => void;
-interface Timing { activationMs: number; upstreamMs: number; saveMs: number; cleanupMs: number; workerWaitMs: number; backendMs: number; backendCalls: number; backendBytes:number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; }
+type Timing = Record<Phase,number> & { backendCalls: number; backendBytes:number; cacheRevalidations: number; upstreamCalls: number; connectionProbeRetries: number; };
+export interface PreviewStats {
+  requestedBoards: number;
+  returnedBoards: number;
+  failedBoards: number;
+  scale: 1 | 0.5 | 0.25;
+  previewSource: 'none' | 'live' | 'snapshot';
+  pngBytes: number;
+  imageBytes: number[];
+}
 interface Scope {
   requestId: string;
   operation: Operation;
@@ -17,6 +26,14 @@ interface Scope {
   phase?: Phase;
   live: { value: boolean };
   batch?: Pick<Plan, 'route' | 'reason'> & { dryRun: boolean; verified?: boolean };
+  preview?: PreviewStats;
+}
+
+function closeReason(forced: boolean, operation?: Operation) {
+  if (forced) return 'forced';
+  if (operation === 'idle_reclaim' || operation === 'worker_eviction' ||
+      operation === 'close_document' || operation === 'shutdown') return operation;
+  return 'restart';
 }
 
 function toolResult(value: unknown): { isError?: unknown; content?: unknown } | undefined {
@@ -51,7 +68,7 @@ export class Diagnostics {
   async run<T>(operation: Operation, queuedAt: number, queuedAhead: number, task: () => Promise<T>, workerId?: string): Promise<T> {
     if (!this.sink) return task();
     const started = performance.now();
-    const scope: Scope = { requestId: randomUUID(), operation, workerId, live: { value: true }, timing: { activationMs: 0, upstreamMs: 0, saveMs: 0, cleanupMs: 0, workerWaitMs: 0, backendMs: 0, backendCalls: 0, backendBytes:0, cacheRevalidations: 0, upstreamCalls: 0, connectionProbeRetries: 0 } };
+    const scope: Scope = { requestId: randomUUID(), operation, workerId, live: { value: true }, timing: { activationMs: 0, upstreamMs: 0, renderMs: 0, saveMs: 0, cleanupMs: 0, workerWaitMs: 0, backendMs: 0, backendCalls: 0, backendBytes:0, cacheRevalidations: 0, upstreamCalls: 0, connectionProbeRetries: 0 } };
     return this.context.run(scope, async () => {
       let value: T | undefined, errorCode: string | undefined;
       try { value = await task(); errorCode = resultError(toolResult(value)); return value; }
@@ -61,9 +78,15 @@ export class Diagnostics {
         const timing = Object.fromEntries(Object.entries(scope.timing).map(([key, value]) => [key, Math.round(Math.max(0, value) * 100) / 100]));
         this.emit({ event: 'request', requestId: scope.requestId, ...(workerId ? {workerId} : {}), operation, outcome: errorCode ? 'error' : 'ok', ...(errorCode ? { errorCode } : {}),
           queuedAhead, queueMs: Math.round((started - queuedAt) * 100) / 100, totalMs: Math.round((performance.now() - queuedAt) * 100) / 100,
-          ...scope.batch, ...timing, responseContentBytes: contentBytes(toolResult(value)) });
+          ...scope.batch, ...scope.preview, ...timing, responseContentBytes: contentBytes(toolResult(value)) });
       }
     });
+  }
+  preview(requestedBoards: number, scale: PreviewStats['scale'] = 1) {
+    const scope = this.sink ? this.context.getStore() : undefined;
+    if (scope?.operation !== 'preview_boards') return;
+    scope.preview = {requestedBoards, scale, returnedBoards:0, failedBoards:requestedBoards, previewSource:'none', pngBytes:0, imageBytes:[]};
+    return scope.preview;
   }
   batch({ route, reason }: Pick<Plan, 'route' | 'reason'>, dryRun: boolean) {
     const scope = this.context.getStore();
@@ -96,9 +119,13 @@ export class Diagnostics {
     const scope = this.sink ? this.context.getStore() : undefined;
     if (scope?.live.value) scope.timing[name]++;
   }
-  lifecycle(event: Lifecycle, forced = false, details?: { waitMs: number; scriptMs: number } | { reason: 'slow_start' }) {
+  lifecycle(event: Lifecycle, forced = false, details?: { waitMs: number; scriptMs: number } | { reason: 'slow_start' | 'lost' }, openedAt?: number) {
     if (!this.sink) return;
     const scope = this.context.getStore();
-    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation: scope.operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}), forced, ...details, nodeRssBytes: process.memoryUsage().rss });
+    const operation = scope?.live.value ? scope.operation : undefined;
+    const reason = event === 'browser_closed' && !details ? closeReason(forced, operation) : undefined;
+    this.emit({ event, ...(scope?.live.value ? { requestId: scope.requestId, operation, ...(scope.workerId ? {workerId:scope.workerId} : {}) } : {}),
+      forced, ...(reason && {reason}), ...details, ...(openedAt !== undefined && {ageMs:Math.max(0,Math.round(performance.now()-openedAt))}),
+      nodeRssBytes: process.memoryUsage().rss });
   }
 }

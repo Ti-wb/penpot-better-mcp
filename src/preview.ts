@@ -1,6 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { DesignAdapter, PreviewOptions } from './adapter.js';
+import type { PreviewStats } from './diagnostics.js';
 import { rootId, type ChangeStore, type Snapshot } from './changes.js';
 import type { DocumentTarget } from './document.js';
 import { GatewayError } from './errors.js';
@@ -116,7 +117,7 @@ const exported = z.array(z.union([
   z.strictObject({id:uuid, data:z.string().min(4).max(4 * Math.ceil(maxBytes / 3))}),
 ])).max(maxPreviewBoards);
 
-function images(result: CallToolResult, requested: Item[], capture?: Capture) {
+function images(result: CallToolResult, requested: Item[], capture?: Capture, sizes?: number[]) {
   const failed = () => new GatewayError('PREVIEW_FAILED', 'The plugin did not return the requested boards. Check the active page and try a smaller batch.');
   const part = result.content.find(item => item.type === 'text');
   if (result.isError || part?.type !== 'text' || part.text.length > 12 * 1024 * 1024) throw failed();
@@ -139,6 +140,7 @@ function images(result: CallToolResult, requested: Item[], capture?: Capture) {
     if (total > maxBytes || pixels > maxPixels)
       throw new GatewayError('PREVIEW_TOO_LARGE', 'The actual images exceed the batch limit. Request fewer or smaller boards.');
     capture?.pngs.set(item.id, {width, height, bytes});
+    sizes?.push(bytes.length);
     blocks.push({type:'image', mimeType:'image/png', data:item.data});
     Object.assign(board, {width, height, image:blocks.length});
   }
@@ -146,7 +148,7 @@ function images(result: CallToolResult, requested: Item[], capture?: Capture) {
 }
 
 export async function previewBoards(target: DocumentTarget, input: PreviewInput, store: ChangeStore,
-  render: NonNullable<DesignAdapter['preview']>, caller?: AbortSignal, cache: PreviewCache = {}): Promise<CallToolResult> {
+  render: NonNullable<DesignAdapter['preview']>, caller?: AbortSignal, cache: PreviewCache = {}, stats?: PreviewStats): Promise<CallToolResult> {
   const deadline = AbortSignal.timeout(45_000);
   const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
   const check = () => {
@@ -180,9 +182,11 @@ export async function previewBoards(target: DocumentTarget, input: PreviewInput,
     } : undefined;
     // Keep the editor's normal context checks, even when no exports are needed.
     const work = hit ? [] : requested;
-    const blocks = requested.length ? images(await render(target, work.map(item => item.id), signal, {scale, startedAt}), work, fresh) : [];
+    const sizes: number[] | undefined = stats && [];
+    const blocks = requested.length ? images(await render(target, work.map(item => item.id), signal, {scale, startedAt}), work, fresh, sizes) : [];
     if (hit) for (const board of requested) {
       const {width, height, bytes} = old.pngs.get(board.id)!;
+      sizes?.push(bytes.length);
       blocks.push({type:'image', mimeType:'image/png', data:bytes.toString('base64')});
       Object.assign(board, {width, height, image:blocks.length});
     }
@@ -192,6 +196,13 @@ export async function previewBoards(target: DocumentTarget, input: PreviewInput,
       throw new GatewayError('AUTH_REQUIRED', 'Penpot login changed during preview. Try again.');
     check();
     if (fresh && blocks.length === boards.length) cache.batch = fresh;
+    if (stats && sizes?.length) {
+      stats.imageBytes = sizes;
+      stats.pngBytes = sizes.reduce((sum,n)=>sum+n,0);
+      stats.returnedBoards = blocks.length;
+      stats.failedBoards = boards.length - blocks.length;
+      stats.previewSource = hit ? 'snapshot' : 'live';
+    }
     const text = JSON.stringify({fileId, pageId, snapshotId, ...(input.scale !== undefined && {scale}),
       ...(capturedAt && blocks.length && {source:hit ? 'snapshot' : 'live', capturedAt}),
       boards, ...(!blocks.length && {code:'PREVIEW_FAILED'})});

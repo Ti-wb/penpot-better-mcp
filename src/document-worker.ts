@@ -64,6 +64,7 @@ export class DocumentWorker {
     this.queue.saved(this);
   }
   async retire() {
+    const openedAt = this.adapter.editorOpenedAt;
     // Eviction and idle reclamation can win the race with the next editor
     // operation. Remember the reason even if cleanup has to be retried.
     if (this.adapter.stalled) this.recycle = 'pending';
@@ -71,7 +72,7 @@ export class DocumentWorker {
     await this.protect(async()=>{ await this.adapter.close(); await this.saved(); });
     if (this.recycle === 'pending') {
       this.recycle = 'reset';
-      this.diagnostics.lifecycle('editor_recycled', false, {reason:'slow_start'});
+      this.diagnostics.lifecycle('editor_recycled', false, {reason:'slow_start'}, openedAt);
     }
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
@@ -355,11 +356,12 @@ export class DocumentWorker {
   }); }
   preview(input: PreviewInput, signal?: AbortSignal) {
     return this.serial('preview_boards', async () => {
+      const stats = this.diagnostics.preview(input.boardIds.length,input.scale);
       const target = this.target(input.documentHandle);
       if (!target.pageId || !this.reader?.changes || !this.adapter.preview)
         throw new GatewayError('PREVIEW_UNAVAILABLE', 'Open a page with an edit connection and saved reads enabled.');
       await this.savePending();
-      return this.editorResult(await previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal, this.previews));
+      return this.editorResult(await previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal, this.previews, stats));
     }, {state:'waiting',signal});
   }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', async () => this.editorResult(await this.adapter.exportShape(this.target(handle), args))); }
