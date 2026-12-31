@@ -44,6 +44,17 @@ interface Editor {
   needsSaveCheck: boolean;
 }
 
+// Some CDP and Playwright calls ignore the page's default timeout when a
+// renderer freezes. A local deadline stops waiting, without retrying the call.
+async function within<T>(ms: number, task: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([task, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('The page stopped responding')), Math.max(1, ms));
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 export class HeadlessAdapter implements DesignAdapter {
   private browser?: Browser;
   private invalidate?: (fileId:string)=>void;
@@ -162,7 +173,8 @@ export class HeadlessAdapter implements DesignAdapter {
       // console cache retains returned object graphs even after GC (over 1 GiB
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
-      await this.editor?.devtools?.send('Runtime.discardConsoleEntries').catch(() => {});
+      const devtools = this.editor?.devtools;
+      if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
     }
     catch {
       // A timeout is not proof that an edit failed. Never retry dispatched code.
@@ -440,9 +452,9 @@ export class HeadlessAdapter implements DesignAdapter {
     const deadline = Date.now() + 30_000;
     try {
       while (Date.now() < deadline) {
-        const saved = await editor.page.locator('[class*="__saved-status"]').count();
+        const saved = await within(deadline - Date.now(), editor.page.locator('[class*="__saved-status"]').count());
         this.observeLoss();
-        if (editor.lost || this.editor !== editor) break;
+        if (Date.now() >= deadline || editor.lost || this.editor !== editor) break;
         if (!saved || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) stableSince = Date.now();
         else if (Date.now() - stableSince >= 750) { editor.needsSaveCheck = false; editor.pending = false; return; }
         activity = editor.saveActivity;
@@ -637,11 +649,14 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     const browser = this.browser; this.browser = undefined;
     const client = this.client; this.client = undefined;
     this.session = undefined;
-    await context?.close().catch(() => {});
+    // During forced retirement a frozen context must not prevent us from
+    // terminating the browser and detaching its private relay.
+    const finish = (task: Promise<void>) => (force ? within(10_000, task) : task).catch(() => {});
+    if (context) await finish(context.close());
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();
-    await browser?.close().catch(() => {});
-    await client?.close().catch(() => {});
+    if (browser) await finish(browser.close());
+    if (client) await finish(client.close());
     if (browser) this.diagnostics.lifecycle('browser_closed', force);
     if (saveError) throw saveError;
   }

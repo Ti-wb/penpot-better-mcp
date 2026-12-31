@@ -184,4 +184,8 @@ npm run package:linux
 
 發行包與 SHA-256 產生在 `test-results/`。詳見[測試](docs/testing.zh-TW.md)、[架構與診斷](docs/architecture.zh-TW.md)、[Agent 操作](docs/agent-guide.zh-TW.md)、[免瀏覽器讀取](docs/browserless-reads.zh-TW.md)、[效能](docs/performance.zh-TW.md)及[原始提案](docs/proposal.zh-TW.md)。
 
+## 致謝
+
+感謝 [Mustafa ÖZTÜRK（@bymustfa）](https://github.com/bymustfa) 在 [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1) 回報文件 handle 耗盡及 Chromium 停止回應的問題，提供修正與回歸測試，也提出批次 PNG 預覽和編輯器復原的方案。
+
 本專案採用 [MIT 授權](LICENSE)。Penpot 和相依套件保留各自授權。

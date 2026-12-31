@@ -184,4 +184,8 @@ npm run package:linux
 
 The bundle and SHA-256 checksum are written to `test-results/`. See [testing](docs/testing.md), [architecture and diagnostics](docs/architecture.md), [agent guide](docs/agent-guide.md), [browserless reads](docs/browserless-reads.md), [performance](docs/performance.md) and the [original proposal in Traditional Chinese](docs/proposal.zh-TW.md).
 
+## Acknowledgements
+
+Thanks to [Mustafa ÖZTÜRK (@bymustfa)](https://github.com/bymustfa) for reporting handle exhaustion and Chromium stalls, contributing fixes and regression tests, and proposing batch PNG previews and editor recovery in [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1).
+
 [MIT License](LICENSE). Penpot and other dependencies retain their own licenses.
