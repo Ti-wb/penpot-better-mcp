@@ -34,6 +34,8 @@ interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; save
 const saveWaitMs = 30_000;
 const saveRecheckMs = 3_000;
 const legacyStableMs = 750;
+const legacyFlushMs = 4500;
+type SaveCheck = 'passive' | 'explicit' | number; // A read supplies its remaining budget.
 // The plugin can wait 30 s for layout before it enters the script. Allow
 // for timer granularity, but never infer a stall from the whole RPC duration.
 const slowStartMs = 29_500;
@@ -501,12 +503,12 @@ export class HeadlessAdapter implements DesignAdapter {
     if (this.editor) this.editor.nativeSave = native;
   }
 
-  private async waitForSave(limitMs?: number) {
+  private async waitForSave(mode: SaveCheck = 'passive') {
     const editor = this.editor;
     if (!editor) return;
-    const deadline = Date.now() + Math.min(limitMs ?? saveWaitMs, editor.saveStuck ? saveRecheckMs : saveWaitMs);
+    const deadline = Date.now() + Math.min(typeof mode === 'number' ? mode : saveWaitMs, editor.saveStuck ? saveRecheckMs : saveWaitMs);
     try {
-      await this.diagnostics.span('saveMs', () => this.confirmSave(editor, deadline, limitMs !== undefined));
+      await this.diagnostics.span('saveMs', () => this.confirmSave(editor, deadline, mode));
       editor.saveStuck = false;
     } catch (error) {
       if (error instanceof GatewayError && error.code === 'SAVE_UNCONFIRMED') editor.saveStuck = true;
@@ -514,7 +516,7 @@ export class HeadlessAdapter implements DesignAdapter {
     }
   }
 
-  private async confirmSave(editor: Editor, deadline: number, reading: boolean) {
+  private async confirmSave(editor: Editor, deadline: number, mode: SaveCheck) {
     this.observeLoss();
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Use read_document and review any pending recovery.', true);
     if (editor.lost || !editor.ready) return;
@@ -533,19 +535,24 @@ export class HeadlessAdapter implements DesignAdapter {
           !editor.saves.size && !editor.saveFailed) return;
       throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot did not confirm saving in the original editor. Inspect the saved version before editing.', true);
     }
-    return this.confirmLegacySave(editor, deadline, reading);
+    return this.confirmLegacySave(editor, deadline, mode);
   }
 
-  private pageState(editor: Editor, deadline: number, flush = false) {
+  private pageState(editor: Editor, deadline: number, flush?: 'explicit' | 'rescue') {
     // Penpot can rewrite a hash URL to ?screen=workspace. Use the same
     // origin, subpath and file validation as open, then guard against a
     // navigation between the Playwright check and dispatching blur.
     const url = flush ? editor.page.url() : undefined;
-    if (url && parseDocument(url, this.config.baseUrl).fileId !== editor.target.fileId)
-      throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'The original workspace is no longer active.');
+    if (url) {
+      const current = parseDocument(url, this.config.baseUrl);
+      if (current.fileId !== editor.target.fileId ||
+          (flush === 'explicit' && editor.target.pageId && current.pageId !== editor.target.pageId))
+        throw new GatewayError('DOCUMENT_CONTEXT_CHANGED', 'The original workspace is no longer active.');
+    }
     return within(deadline - Date.now(), editor.page.evaluate(expected => {
       const buffered = window.onbeforeunload != null;
-      if (expected && location.href === expected && buffered) window.dispatchEvent(new Event('blur'));
+      if (expected && location.href !== expected) throw Error('Workspace changed during save');
+      if (expected && buffered) window.dispatchEvent(new Event('blur'));
       return {saved: !!document.querySelector('[class*="__saved-status"]'), buffered};
     }, url));
   }
@@ -556,7 +563,7 @@ export class HeadlessAdapter implements DesignAdapter {
     try {
       // Penpot sends buffered edits on blur. If nothing was pending, retire
       // immediately so a delayed script has as little time as possible to run.
-      let state = await this.pageState(editor, deadline, true);
+      let state = await this.pageState(editor, deadline, 'rescue');
       if (!state.buffered && !editor.saves.size && before === editor.saveActivity)
         return state.saved && !editor.saveFailed ? 'rescue_no_pending' : 'rescue_unconfirmed';
       while (Date.now() < deadline && !editor.lost && editor === this.editor) {
@@ -571,19 +578,26 @@ export class HeadlessAdapter implements DesignAdapter {
     return 'rescue_unconfirmed';
   }
 
-  private async confirmLegacySave(editor: Editor, deadline: number, reading: boolean) {
+  private async confirmLegacySave(editor: Editor, deadline: number, mode: SaveCheck) {
     // A previous request can complete while newer edits remain buffered.
     // Always inspect the leave-page guard, even after an earlier clean flush.
     let stable = 0, last = Date.now(), activity = editor.saveActivity;
+    let bufferedSince: number | undefined, prompted = false;
     // A previous writer may have used nearly all the read budget. A fresh
     // tab still needs its full stable interval, even if it has never edited.
-    let idleRead = reading && !editor.pending && !editor.saveStuck && !activity;
+    let idleRead = typeof mode === 'number' && !editor.pending && !editor.saveStuck && !activity;
     try {
       while (Date.now() < deadline) {
-        const state = await this.pageState(editor, deadline);
+        // Continuous layout can keep resetting Penpot 2.18's debounce.
+        // Prompt the original tab once. Only the normal quiet period confirms it.
+        const prompt = mode === 'explicit' && !prompted && bufferedSince !== undefined &&
+          Date.now() - bufferedSince >= legacyFlushMs && !editor.saves.size && !editor.saveFailed;
+        const state = await this.pageState(editor, deadline, prompt ? 'explicit' : undefined);
+        if (prompt) prompted = true;
         const now = Date.now();
         this.observeLoss();
         if (editor.lost || this.editor !== editor) break;
+        bufferedSince = state.buffered ? bufferedSince ?? now : undefined;
         if (!state.saved || state.buffered || editor.saves.size || editor.saveFailed || activity !== editor.saveActivity) {
           idleRead = false;
           stable = 0;
@@ -763,8 +777,8 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     }
     // Tool errors can follow partial edits, so also wait for pending saves on errors.
     if (save === 'wait' && reply && !result.isError && (editor.pending || editor.needsSaveCheck))
-      await reply.confirming(() => this.waitForSave());
-    else if (save === 'wait' || (editor.nativeSave && result.isError)) await this.waitForSave();
+      await reply.confirming(() => this.waitForSave('explicit'));
+    else if (save === 'wait' || (editor.nativeSave && result.isError)) await this.waitForSave(result.isError ? 'passive' : 'explicit');
     this.assertCertain(target);
     const confirmed = !result.isError && !this.editor?.pending && !this.editor?.needsSaveCheck;
     return { ...result, _meta: { ...result._meta, saveState: confirmed ? 'confirmed' : 'not_confirmed' } };
@@ -777,7 +791,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     if (!this.editor?.ready || this.editor.nativeSave || this.editor.lost || this.editor.target.fileId !== target.fileId)
       await this.activate(target);
     this.assertCertain(target);
-    await this.waitForSave();
+    await this.waitForSave('explicit');
     this.assertCertain(target);
     return { content: [{ type: 'text', text: JSON.stringify({ fileId: target.fileId, saved: true }) }] };
   }

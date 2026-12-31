@@ -94,6 +94,37 @@ test('a frozen page reports an unconfirmed save instead of waiting forever', asy
   assert(error instanceof GatewayError); assert.equal(error.code, 'SAVE_UNCONFIRMED');
 });
 
+test('only an explicit legacy save prompts a persistently buffered matching workspace once', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  for (const mode of ['flush','continuous','read','idle','sending','failed','changed']) {
+    const start = Date.now();
+    const prompts: number[] = [];
+    const target = {fileId,url};
+    const adapter = adapterWith({target, saves:new Set(mode==='sending' ? [{}] : []), page:{isClosed:()=>false,
+      url:()=> mode==='changed' ? url.replace(fileId,'33333333-3333-4333-8333-333333333333') : url,
+      evaluate: async (_fn:unknown, expected?:string)=>{
+        if (expected) {
+          prompts.push(Date.now()-start);
+          adapter['editor']!.saveActivity++; // An earlier save finished, but more changes may be buffered.
+        }
+        return {saved:true,buffered:mode!=='flush' || Date.now()-start<6000};
+      }}});
+    const editor = adapter['editor']!;
+    if (mode==='failed') editor.saveFailed = true;
+    const work = mode==='read' ? adapter.flushPending(20_000) : mode==='idle' ? adapter.flushPending() : adapter.flush(target);
+    const {error} = await settle(t,work,1000);
+    assert.deepEqual(prompts,mode==='flush' || mode==='continuous' ? [5000] : [],mode);
+    if (mode==='flush') {
+      assert.equal(error,undefined);
+      assert(Date.now()-start>=6750);
+      assert.equal(editor.pending,false);
+    } else {
+      assert(error instanceof GatewayError && error.code==='SAVE_UNCONFIRMED',mode);
+      assert(editor.pending && adapter.hasResources);
+    }
+  }
+});
+
 test('a stalled legacy save gets a short recheck until an actual confirmation', async t => {
   t.mock.timers.enable({apis:['setTimeout','Date']});
   let frozen = true;

@@ -152,13 +152,39 @@ export async function unsettledEditor(config: Config, url: string) {
   const marker = '__layout_' + randomUUID();
   const create = (name:string) => `const r=penpot.createRectangle();r.name=${JSON.stringify(marker+name)};`;
   const find = `penpotUtils.findShapes(s=>s.name.startsWith(${JSON.stringify(marker)}))`;
+  const saves = /\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/;
   try {
+    const firstHandle = (await gateway.open(url)).documentHandle!;
+    const original = adapters[0]['page']!;
+    await original.evaluate(()=>{
+      document.documentElement.dataset.prompts = '0';
+      window.addEventListener('blur',event=>{
+        if (!event.isTrusted) document.documentElement.dataset.prompts = String(Number(document.documentElement.dataset.prompts)+1);
+      });
+    });
+    const accepted: string[] = [];
+    original.on('response',response=>{
+      if (saves.test(response.url()) && response.ok()) accepted.push(response.request().postData() ?? '');
+    });
+    const moving = data(await gateway.execute(firstHandle,create('moving')+`
+      let i=0;const tick=()=>{r.x=++i;r.name=${JSON.stringify(marker+'step_')}+i;
+        if(i<36)setTimeout(tick,200);};
+      tick();return r.id;`)).result;
+    assert.equal(await original.evaluate(()=>document.documentElement.dataset.prompts),'1');
+    const step = new RegExp(marker+'step_([0-9]+)','g');
+    const positions = accepted.map(body=>Math.max(...[...body.matchAll(step)].map(m=>Number(m[1]))));
+    assert(positions.some(x=>x>1 && x<36) && positions.at(-1)===36, JSON.stringify(positions));
+    await gateway.closeDocument(firstHandle);
+    assert(original.isClosed());
     const {documentHandle:handle} = await gateway.open(url);
     assert(handle);
+    assert.deepEqual(data(await gateway.execute(handle,`return ${find}.map(s=>[s.id,s.name,Math.round(s.x)]);`)).result,
+      [[moving,marker+'step_36',36]]);
+    data(await gateway.execute(handle,`for(const r of ${find})r.remove();return true;`));
+    console.log('PASS one legacy blur saves intermediate layout and cold reopen confirms the last edit',positions);
     const saved = data(await gateway.execute(handle, create('saved')+'return r.id;')).result;
-    const page = adapters[0]['page']!;
+    const page = adapters.at(-1)!['page']!;
     let refused = 0;
-    const saves = /\/api\/(?:main\/methods|rpc\/command)\/update-file(?:\?|$)/;
     await page.context().route(saves, async route => {
       refused++;
       await route.abort().catch(()=>{});
