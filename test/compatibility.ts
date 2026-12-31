@@ -163,6 +163,19 @@ try {
   assert.equal(data(replay).source,'snapshot');
   assert.deepEqual(replay.content.slice(1),scaled.content.slice(1));
   console.log('PASS native half-size PNG and saved snapshot replay');
+  for (const scale of [1,0.5,0.25] as const) {
+    const single = {documentHandle:reopened, boardIds:[boards[0]], scale, reuse:'snapshot' as const};
+    const live = await gateway.preview!(single);
+    assert.equal(data(live).source,'live');
+    assert.equal(live.content.length,2);
+    const cached = await gateway.preview!(single);
+    assert.equal(data(cached).source,'snapshot');
+    assert.deepEqual(cached.content[1],live.content[1]);
+    const bytes = data(await gateway.execute(reopened,
+      `return Array.from(await penpotUtils.findShapeById(${JSON.stringify(boards[0])}).export({type:'png',scale:${scale}}));`)).result;
+    assert.deepEqual(live.content[1],{type:'image',mimeType:'image/png',data:Buffer.from(bytes).toString('base64')});
+  }
+  console.log('PASS one-board previews and replay match native PNGs at all three scales');
   const renamed = await gateway.apply!({ url, mode: 'browser', operations: [{ type: 'rename', id: shape, name: 'Renamed' }] });
   assert.equal(renamed.route, 'browser');
   assert.equal(data(await gateway.read(url, { view: 'shapes', shapeIds: [shape] })).shapes[0].name, 'Renamed');

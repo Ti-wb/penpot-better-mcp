@@ -66,7 +66,7 @@ export class Gateway implements GatewayApi {
     if (reader?.changes) {
       this.preview = async (input, signal) => {
         const parsed = previewSchema.safeParse(input);
-        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', `Use one handle, 2–${maxPreviewBoards} distinct board UUIDs and scale 1, 0.5 or 0.25.`);
+        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', `Use one handle, 1–${maxPreviewBoards} distinct board UUIDs and scale 1, 0.5 or 0.25.`);
         return this.use('preview_boards', parsed.data.documentHandle, e => e.worker.preview(parsed.data, signal));
       };
       this.apply = async (input, signal) => {

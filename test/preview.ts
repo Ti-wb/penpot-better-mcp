@@ -29,7 +29,8 @@ try {
   await once(server,'listening');
   await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/mcp'),
     {requestInit:{headers:{Authorization:'Bearer ' + token}}}));
-  assert((await client.listTools()).tools.some(t => t.name === 'preview_boards'));
+  const tool = (await client.listTools()).tools.find(t => t.name === 'preview_boards');
+  assert.equal((tool?.inputSchema.properties?.boardIds as {minItems?:number})?.minItems,1);
   documentHandle = data(await call('open_document',{url})).documentHandle;
   const old = data(await call('read_document',{url})).snapshotId;
   ids = data(await call('execute_code', {documentHandle, save:'deferred', code:`
@@ -41,7 +42,7 @@ try {
       return b.id;
     });`})).result;
   assert.equal(ids.length,count);
-  const preview = (boardIds:string[], expectedSnapshotId?:string, options:{scale?:0.5|0.25; reuse?:'snapshot'} = {}) =>
+  const preview = (boardIds:string[], expectedSnapshotId?:string, options:{scale?:1|0.5|0.25; reuse?:'snapshot'} = {}) =>
     call('preview_boards',{documentHandle,boardIds,expectedSnapshotId,...options});
   assert.equal(body(await preview(ids,old)).code,'SNAPSHOT_CHANGED');
   const version = data(await call('read_document',{url})).snapshotId;
@@ -86,6 +87,9 @@ try {
   assert.equal(data(mixed).boards[1].error,'BOARD_NOT_FOUND');
   assert.deepEqual(mixed.content.slice(1), [batch.content[2],batch.content[1]]);
   console.log('PASS stale versions rejected, missing boards isolated, image order preserved');
+  const one = await preview([ids[0]],version,{scale:1});
+  assert.deepEqual(data(one).boards,[boards[0]]);
+  assert.deepEqual(one.content.slice(1),[batch.content[1]]);
   for (const scale of [0.25,0.5] as const) {
     const start = performance.now();
     const scaled = await preview(ids,version,{scale});
@@ -106,7 +110,15 @@ try {
       assert.deepEqual(scaled.content[i+1],{type:'image',mimeType:'image/png',data:refs[i]});
     }
     console.log('PASS',count,'scaled PNGs identical to native shape exports',{scale,ms});
+    const options = {scale,reuse:'snapshot'} as const;
+    const single = await preview([ids[0]],version,options);
+    assert.equal(data(single).source,'live');
+    assert.deepEqual(single.content.slice(1),[scaled.content[1]]);
+    const cached = await preview([ids[0]],version,options);
+    assert.equal(data(cached).source,'snapshot');
+    assert.deepEqual(cached.content.slice(1),[scaled.content[1]]);
   }
+  console.log('PASS single board MCP previews match native PNGs at every supported scale');
   const reuse = {reuse:'snapshot'} as const;
   const capture = await preview(ids,version,reuse);
   assert.equal(data(capture).source,'live');

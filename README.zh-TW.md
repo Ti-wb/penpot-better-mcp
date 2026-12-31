@@ -128,7 +128,7 @@ PENPOT_SETUP_LANG=zh-TW ./setup
 | `open_document`、`inspect_document`、`open_page` | 依連結開啟背景編輯器、查看能力、切換到指定頁面 |
 | `high_level_overview`、`penpot_api_info` | 查詢官方 Plugin API 用法 |
 | `execute_code`、`queued_edit` | 執行受信任的外掛腳本、查詢或取消還在等待的工作 |
-| `preview_boards` | 一次預覽同頁 2 至 40 張畫板，依序回傳 PNG。可[選擇縮圖比例或重看快照](docs/agent-guide.zh-TW.md#批次預覽畫板) |
+| `preview_boards` | 一次預覽同頁 1 至 40 張畫板，依序回傳 PNG。可[選擇縮圖比例或重看快照](docs/agent-guide.zh-TW.md#批次預覽畫板) |
 | `export_shape` | 用文件連結讀取已儲存的 PNG 原始填圖，或用編輯器 handle 匯出成圖、SVG 和即時填圖 |
 | `flush_document`、`close_document` | 確認儲存、釋放不再使用的文件連線 |
 
@@ -187,6 +187,6 @@ npm run package:linux
 
 ## 致謝
 
-感謝 [Mustafa ÖZTÜRK（@bymustfa）](https://github.com/bymustfa) 在 [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1) 回報文件 handle 耗盡及 Chromium 停止回應的問題，提供修正與回歸測試，也提出批次 PNG 預覽、渲染與編輯器存活時間診斷、儲存回覆時限、持續排版時促送修改、儲存失敗時附警告的讀取方式和編輯器停滯後的復原方案。
+感謝 [Mustafa ÖZTÜRK（@bymustfa）](https://github.com/bymustfa) 在 [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1) 回報文件 handle 耗盡及 Chromium 停止回應的問題，並提供修正與回歸測試。單張與批次 PNG 預覽、渲染與編輯器存活時間診斷、儲存回覆時限、持續排版時促送修改、儲存失敗後的讀取警告與編輯器停滯後的復原機制，也參考了這份 PR 的提案。
 
 本專案採用 [MIT 授權](LICENSE)。Penpot 和相依套件保留各自授權。

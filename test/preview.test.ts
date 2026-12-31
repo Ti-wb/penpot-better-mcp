@@ -47,7 +47,7 @@ async function fixture(t:test.TestContext, diagnostics?: Diagnostics) {
 
 test('preview validates IDs and pixel budgets before dispatch and respects credential isolation',async t => {
   const {gateway:g,input,snapshot,log} = await fixture(t);
-  for (const boardIds of [ids.slice(1),[ids[0],ids[0].toUpperCase()],Array.from({length:41},()=>randomUUID())])
+  for (const boardIds of [[],[ids[0],ids[0].toUpperCase()],Array.from({length:41},()=>randomUUID())])
     await assert.rejects(g.preview!({...input,boardIds}), {code:'INVALID_PREVIEW'});
   for (const scale of [3,0,0.75,-1,'0.5',null]) assert(!previewSchema.safeParse({...input,scale}).success);
   for (const reuse of [true,'always','live',null]) assert(!previewSchema.safeParse({...input,reuse}).success);
@@ -64,6 +64,35 @@ test('preview validates IDs and pixel budgets before dispatch and respects crede
   assert.equal(invalid.isError,true);
   assert.deepEqual(body(invalid).boards.map((b:{error:string})=>b.error),['BOARD_TOO_LARGE','NOT_BOARD','NOT_BOARD','BOARD_NOT_FOUND']);
   assert(!log.includes('preview'));
+});
+
+test('one-board thumbnails preserve ordering, failure details, snapshot checks and access checks',async t=>{
+  const {gateway:g,input,adapter,snapshot,revoke} = await fixture(t);
+  const request = {...input,boardIds:[ids[1]],scale:0.25 as const,reuse:'snapshot' as const};
+  const render = adapter.preview!;
+  const calls: string[][] = [];
+  adapter.preview = async (...args)=>{
+    calls.push(args[1]);
+    assert.equal(args[3].scale,0.25);
+    return render(...args);
+  };
+  const live = await g.preview!(request);
+  assert.equal(data(live).source,'live');
+  assert.deepEqual(data(live).boards,[{id:ids[1],width:64,height:36,image:1}]);
+  assert.deepEqual(live.content.slice(1),[{type:'image',mimeType:'image/png',data:png}]);
+  assert.equal(data(await g.preview!(request)).source,'snapshot');
+  assert.deepEqual(calls,[[ids[1]],[]]);
+  const previous = snapshot.snapshotId;
+  snapshot.snapshotId='b'.repeat(64);
+  await assert.rejects(g.preview!({...request,expectedSnapshotId:previous}),{code:'SNAPSHOT_CHANGED'});
+  const missing = randomUUID();
+  const invalid = await g.preview!({...request,boardIds:[missing]});
+  assert(invalid.isError);
+  assert.deepEqual(body(invalid).boards,[{id:missing,error:'BOARD_NOT_FOUND'}]);
+  assert.equal(invalid.content.length,1);
+  assert.equal(data(await g.preview!(request)).source,'live');
+  adapter.preview = async (...args)=>{assert.deepEqual(args[1],[]);revoke();return render(...args);};
+  await assert.rejects(g.preview!(request),{code:'EDIT_DENIED'});
 });
 
 test('diagnostics count only released PNGs, including partial batches and snapshot hits', async t => {

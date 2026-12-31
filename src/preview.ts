@@ -16,7 +16,7 @@ export const previewSchema = z.strictObject({
   documentHandle: uuid,
   scale: z.union([z.literal(1),z.literal(0.5),z.literal(0.25)]).optional(),
   reuse: z.literal('snapshot').optional(),
-  boardIds: z.array(uuid).min(2).max(maxPreviewBoards).refine(ids => new Set(ids).size === ids.length, 'Use distinct board IDs.'),
+  boardIds: z.array(uuid).min(1).max(maxPreviewBoards).refine(ids => new Set(ids).size === ids.length, 'Use distinct board IDs.'),
   expectedSnapshotId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type PreviewInput = z.input<typeof previewSchema>;

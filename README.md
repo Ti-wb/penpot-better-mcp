@@ -128,7 +128,7 @@ Read-only connections have access to the first three tools. All other tools, inc
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |
 | `high_level_overview`, `penpot_api_info` | Look up official Plugin API usage |
 | `execute_code`, `queued_edit` | Run trusted Plugin JavaScript or inspect and cancel waiting work |
-| `preview_boards` | Preview 2–40 boards on an open page as ordered PNGs. [Choose a scale or reuse a saved preview](docs/agent-guide.md#batch-board-previews) |
+| `preview_boards` | Preview 1–40 boards on an open page as ordered PNGs. [Choose a scale or reuse a saved preview](docs/agent-guide.md#batch-board-previews) |
 | `export_shape` | Fetch a saved PNG fill by URL, or use a live handle for rendered PNG, SVG and fill export |
 | `flush_document`, `close_document` | Confirm saving and release unused handles |
 
@@ -187,6 +187,6 @@ The bundle and SHA-256 checksum are written to `test-results/`. See [testing](do
 
 ## Acknowledgements
 
-Thanks to [Mustafa ÖZTÜRK (@bymustfa)](https://github.com/bymustfa) for reporting handle exhaustion and Chromium stalls, contributing fixes and regression tests, and proposing batch PNG previews, render and editor lifetime diagnostics, save reply budgets, flushing ongoing layout changes, labelled reads after save failures and recovery from editor stalls in [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1).
+Thanks to [Mustafa ÖZTÜRK (@bymustfa)](https://github.com/bymustfa) for reporting handle exhaustion and Chromium stalls and contributing fixes and regression tests in [PR #1](https://github.com/Ti-wb/penpot-better-mcp/pull/1). The PR also informed single and batch PNG previews, render and editor lifetime diagnostics, save reply budgets, flushing during layout changes, warnings on reads after save failures and recovery from editor stalls.
 
 [MIT License](LICENSE). Penpot and other dependencies retain their own licenses.
