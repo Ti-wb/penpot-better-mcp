@@ -104,7 +104,7 @@
 | 回應 | 動作 |
 |---|---|
 | `WRITE_CONFLICT` | 腳本尚未執行。重新讀取並呈現差異，確認是否能覆蓋他人的修改 |
-| `DOCUMENT_CONTEXT_CHANGED`、`UNKNOWN_DOCUMENT` | 選擇預期頁面或重新開啟網址，放棄過期的 handle |
+| `DOCUMENT_CONTEXT_CHANGED`、`UNKNOWN_DOCUMENT` | 選擇預期頁面或重新開啟網址，閒置 handle 可能已過期。重新編輯前先檢查已儲存的資料 |
 | `CANCELLED` | 已在派送前取消。開始新工作前重新確認設計 |
 | `PLUGIN_PERMISSION_DENIED`、`SCRIPT_SYNTAX_ERROR` | 檢查權限或語法並讀回有無部分修改 |
 | `BUSY`、`MEMORY_PRESSURE`、`WORKER_CAPACITY` | 降低並行數，釋放閒置的 handle，檢查尚未完成的儲存，避免強制關閉 |

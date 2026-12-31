@@ -21,7 +21,8 @@ export class DocumentWorker {
   constructor(private readonly adapter: DesignAdapter, private readonly baseUrl: string, private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), private readonly scheduler?: WorkerScheduler,
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
     private readonly recovery?: {journal:RecoveryJournal;fileId:string},
-    private readonly onIdleClose?: () => void) {
+    private readonly onIdleClose?: () => void,
+    private readonly publish?: (handle: string) => void) {
     this.adapter.onSaveRequest?.(id=>this.reader?.invalidate?.(id));
   }
   get documentCount() { return this.documents.size; }
@@ -102,15 +103,22 @@ export class DocumentWorker {
         });
     }, this.idleMs).unref();
   }
-  private target(handle: string) { const doc = this.documents.get(handle); if (!doc) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle.'); return doc; }
-  open(url: string) {
+  private target(handle: string) { const doc = this.documents.get(handle); if (!doc) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle. If this handle had edits, inspect saved data before repeating them.'); return doc; }
+  private checkOpen(signal?: AbortSignal) {
+    if (signal?.aborted) throw new GatewayError('CANCELLED', 'The open was cancelled. No handle was issued.');
+    if (!this.publish && this.documents.size >= 128) throw new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.');
+  }
+  open(url: string, signal?: AbortSignal) {
     return this.serial('open_document', async () => {
-      if (this.documents.size >= 128) throw new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.');
+      this.checkOpen(signal);
       const target = parseDocument(url, this.baseUrl);
       try {
         const result = await this.adapter.open(target);
         if (result.isError) { this.adapter.release(target); return { result }; }
-        const documentHandle = randomUUID(); this.documents.set(documentHandle, target);
+        this.checkOpen(signal);
+        const documentHandle = randomUUID();
+        this.publish?.(documentHandle);
+        this.documents.set(documentHandle, target);
         return { documentHandle, fileId: target.fileId, pageId: target.pageId, result };
       } catch (error) { this.adapter.release(target); throw error; }
     });
@@ -119,14 +127,17 @@ export class DocumentWorker {
   readSaved<T>(task: () => Promise<T>, operation: 'read_document' | 'export_saved_fill' = 'read_document') {
     return this.serial(operation, task);
   }
-  openPage(handle: string, pageId: string) {
+  openPage(handle: string, pageId: string, signal?: AbortSignal) {
     return this.serial('open_page', async () => {
-      if (this.documents.size >= 128) throw new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.');
+      this.checkOpen(signal);
       const source = this.target(handle); const target = targetPage(source, pageId);
       try {
         const result = await this.adapter.openPage(source, target);
         if (result.isError) { this.adapter.release(target); return { result }; }
-        const documentHandle = randomUUID(); this.documents.set(documentHandle, target);
+        this.checkOpen(signal);
+        const documentHandle = randomUUID();
+        this.publish?.(documentHandle);
+        this.documents.set(documentHandle, target);
         return { documentHandle, fileId: target.fileId, pageId: target.pageId, result };
       } catch (error) { this.adapter.release(target); throw error; }
     });
@@ -261,12 +272,18 @@ export class DocumentWorker {
   }); }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
+  /** Only the gateway can retire an unused handle without a client close. */
+  release(handle: string) {
+    const target = this.documents.get(handle);
+    if (target) { this.adapter.release(target); this.documents.delete(handle); }
+  }
   closeDocument(handle: string) {
     return this.serial('close_document', async () => {
-      const target = this.target(handle), browserReleased = this.documents.size === 1;
+      this.target(handle);
+      const browserReleased = this.documents.size === 1;
       if (browserReleased) await this.closeAdapter();
       else await this.savePending();
-      this.adapter.release(target); this.documents.delete(handle);
+      this.release(handle);
       return { closed: true, browserReleased, remainingHandles: this.documents.size };
     });
   }

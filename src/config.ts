@@ -11,6 +11,7 @@ export interface Config {
   routing: 'explicit' | 'paired';
   timeoutMs: number;
   idleMs: number;
+  handleTtlMs: number;
   diagnostics: boolean;
   maxWorkers: number;
 }
@@ -33,6 +34,7 @@ export function loadConfig(env = process.env): Config {
     pluginWsPath: env.PENPOT_PLUGIN_WS_PATH || siteUrl(base, 'mcp/ws').pathname,
     timeoutMs: positive(env.PENPOT_TIMEOUT_MS, 120_000),
     idleMs: positive(env.PENPOT_IDLE_MS, 600_000),
+    handleTtlMs: positive(env.PENPOT_HANDLE_TTL_MS, 3_600_000),
     diagnostics: env.PENPOT_DIAGNOSTICS !== 'false',
     maxWorkers,
   };

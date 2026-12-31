@@ -92,13 +92,13 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     const outcome = await gateway.apply!(args, signal);
     return { ...json(outcome), ...(!outcome.dryRun ? { _meta: { saveState: 'confirmed' } } : {}) };
   }));
-  server.registerTool('open_document', { description: 'Open an editor file URL in a managed headless browser. Returns a handle bound to the file and to page-id when the URL specifies it. Use open_page to select another page with a new handle.', inputSchema: openDocument, annotations: { readOnlyHint: true, openWorldHint: true } }, safe(async args => {
-    const opened = await gateway.open(args.url);
+  server.registerTool('open_document', { description: 'Open an editor file URL in a managed headless browser. Returns a handle bound to the file and to page-id when the URL specifies it. Use open_page to select another page with a new handle.', inputSchema: openDocument, annotations: { readOnlyHint: true, openWorldHint: true } }, safe(async (args, signal) => {
+    const opened = await gateway.open(args.url, signal);
     return { ...json(opened), ...(opened.result.isError ? { isError: true } : {}) };
   }));
   server.registerTool('inspect_document', { description: 'Read current file identity, page list, Plugin capabilities and file features.', inputSchema: handle, annotations: { readOnlyHint: true } }, safe(args => gateway.inspect(args.documentHandle)));
-  server.registerTool('open_page', { description: 'Select a page in the same file and return a NEW page-bound documentHandle. Flushes prior edits and reuses the editor. Old handles keep their original target. Use this after createPage; avoid navigating with penpot.openPage inside execute_code.', inputSchema: openPage, annotations: { readOnlyHint: true } }, safe(async args => {
-    const opened = await gateway.openPage(args.documentHandle, args.pageId);
+  server.registerTool('open_page', { description: 'Select a page in the same file and return a NEW page-bound documentHandle. Flushes prior edits and reuses the editor. Old handles keep their original target. Use this after createPage; avoid navigating with penpot.openPage inside execute_code.', inputSchema: openPage, annotations: { readOnlyHint: true } }, safe(async (args, signal) => {
+    const opened = await gateway.openPage(args.documentHandle, args.pageId, signal);
     return { ...json(opened), ...(opened.result.isError ? { isError: true } : {}) };
   }));
   server.registerTool('execute_code', {

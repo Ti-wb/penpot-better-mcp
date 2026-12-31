@@ -104,7 +104,7 @@ For authorized `penpotMgmt` mutations use `scope:"management"`. This waits for e
 | Result | Action |
 |---|---|
 | `WRITE_CONFLICT` | The script did not run. Read again and show what changed before overwriting another author's work |
-| `DOCUMENT_CONTEXT_CHANGED`, `UNKNOWN_DOCUMENT` | Select the intended page or reopen its URL. Discard stale handles |
+| `DOCUMENT_CONTEXT_CHANGED`, `UNKNOWN_DOCUMENT` | Select the intended page or reopen its URL. Discard stale handles. Idle handles may expire. Check saved data before repeating edits |
 | `CANCELLED` | Cancelled before dispatch. Reassess the design before submitting new work |
 | `PLUGIN_PERMISSION_DENIED`, `SCRIPT_SYNTAX_ERROR` | Check the permission or reported syntax and inspect for partial effects |
 | `BUSY`, `MEMORY_PRESSURE`, `WORKER_CAPACITY` | Reduce concurrency, release idle handles and check for unresolved saves. Do not force eviction |

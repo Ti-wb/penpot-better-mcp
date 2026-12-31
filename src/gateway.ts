@@ -23,10 +23,15 @@ export type GatewayApi = Pick<DocumentWorker, 'open' | 'openPage' | 'inspect' | 
 };
 interface Entry { key:string; fileId: string; adapter: DesignAdapter; worker: DocumentWorker; pending: number; disposing?: Promise<void>; }
 
+interface Handle { entry: Entry; active: number; usedAt: number; }
+interface GatewayLimits { handleTtlMs?: number; }
+const handleLimit = 128;
+
 /** One FIFO per file. Each authenticated client has its own editor and handles. */
 export class Gateway implements GatewayApi {
   private readonly workers = new Map<string, Entry>();
-  private readonly handles = new Map<string, Entry>();
+  private readonly handles = new Map<string, Handle>();
+  private readonly sweeper: NodeJS.Timeout;
   private readonly adapters = new WeakSet<DesignAdapter>();
   private readonly pool: WorkerPool;
   private docs?: DocumentWorker;
@@ -42,7 +47,13 @@ export class Gateway implements GatewayApi {
   constructor(private readonly createAdapter: (fileId?: string) => DesignAdapter, private readonly baseUrl: string,
     private readonly idleMs = 600_000, private readonly diagnostics = new Diagnostics(), maxWorkers = 2,
     private readonly reader?: SavedDocumentReader,
-    private readonly journal = reader ? new RecoveryJournal(baseUrl) : undefined) {
+    private readonly journal = reader ? new RecoveryJournal(baseUrl) : undefined,
+    limits: GatewayLimits = {}) {
+    const ttl = limits.handleTtlMs ?? 3_600_000;
+    this.sweeper = setInterval(() => {
+      if (this.stopping || this.maintenance) return;
+      for (const [handle, held] of this.idleHandles(ttl)) this.forget(handle, held.entry);
+    }, Math.min(ttl, 60_000)).unref();
     this.pool = new WorkerPool(maxWorkers, diagnostics);
     if (reader?.changes) {
       this.apply = async (input, signal) => {
@@ -82,7 +93,7 @@ export class Gateway implements GatewayApi {
     const shared = [...this.workers.values()].find(e=>e.fileId===fileId)?.worker.queue;
     const slot=this.pool.register(()=>worker.retire(),()=>adapter.hasResources);
     const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared,this.reader,
-      this.journal && {journal:this.journal,fileId}, () => this.forgetEmpty(entry));
+      this.journal && {journal:this.journal,fileId}, () => this.forgetEmpty(entry), handle => this.publish(handle, entry));
     const entry: Entry = {key,fileId,adapter,pending:0,worker};
     this.workers.set(key,entry);
     return entry;
@@ -121,24 +132,54 @@ export class Gateway implements GatewayApi {
       this.workers.delete(entry.key);
   }
   private target(handle: string) {
-    const entry = this.handles.get(handle);
-    if (!entry || this.key(entry.fileId)!==entry.key) throw new GatewayError('UNKNOWN_DOCUMENT', 'Open the document again to obtain a valid handle.');
+    const entry = this.handles.get(handle)?.entry;
+    if (!entry || this.key(entry.fileId)!==entry.key) throw new GatewayError('UNKNOWN_DOCUMENT',
+      'Open the document again to obtain a valid handle. If this handle had edits, inspect saved data before repeating them.');
     return entry;
   }
-  private async newHandle<T extends {documentHandle?: string}>(operation: Operation, task: () => Promise<T>) {
-    if (this.handles.size + this.opening >= 128) return this.reject<T>(operation, new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.'));
+  // Pin from admission, including time spent behind another client in the FIFO.
+  private async use<T>(operation: Operation, handle: string, task: (entry: Entry) => Promise<T>) {
+    let entry: Entry;
+    try { entry = this.target(handle); }
+    catch (error) { return this.reject<T>(operation, error); }
+    const held = this.handles.get(handle)!;
+    held.active++;
+    try { return await this.dispatch(operation, () => entry, task); }
+    finally { held.active--; held.usedAt = performance.now(); }
+  }
+  private idleHandles(age: number) {
+    const cutoff = performance.now() - age;
+    return [...this.handles].filter(([, h]) => !h.active && h.usedAt <= cutoff)
+      .sort(([, a], [, b]) => a.usedAt - b.usedAt);
+  }
+  private forget(handle: string, entry: Entry) {
+    this.handles.delete(handle);
+    entry.worker.release(handle);
+    this.disposeEmpty(entry);
+  }
+  // Pick the victim only after a successful open. Invalid, abandoned and
+  // rejected requests cannot evict a handle. Recheck eligibility atomically.
+  private publish(handle: string, entry: Entry) {
+    if (this.handles.size >= handleLimit) {
+      const oldest = this.idleHandles(this.idleMs)[0];
+      if (!oldest) throw new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.');
+      this.forget(oldest[0], oldest[1].entry);
+    }
+    this.handles.set(handle, { entry, active: 0, usedAt: performance.now() });
+  }
+  private async newHandle<T>(operation: Operation, task: () => Promise<T>) {
+    const reserved = this.handles.size + this.opening;
+    if (reserved >= handleLimit && reserved - this.idleHandles(this.idleMs).length >= handleLimit)
+      return this.reject<T>(operation, new GatewayError('DOCUMENT_LIMIT', 'Close unused document handles first.'));
     this.opening++;
     try { return await task(); } finally { this.opening--; }
   }
-  open(url: string) {
+  open(url: string, signal?: AbortSignal) {
     let target;
     try { target = parseDocument(url, this.baseUrl); }
     catch (error) { return this.reject<Awaited<ReturnType<DocumentWorker['open']>>>('open_document', error); }
-    return this.newHandle('open_document', () => this.dispatch('open_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId), async entry => {
-      const result = await entry.worker.open(target.url);
-      if (result.documentHandle) this.handles.set(result.documentHandle, entry);
-      return result;
-    }));
+    return this.dispatch('open_document', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
+      entry => this.newHandle('open_document', () => entry.worker.open(target.url, signal)));
   }
   read(url: string, options: ReadOptions = {}) {
     let target;
@@ -189,14 +230,11 @@ export class Gateway implements GatewayApi {
       await this.journal!.acknowledge(target.fileId,id);
     });
   }
-  openPage(handle: string, pageId: string) {
-    return this.newHandle('open_page', () => this.dispatch('open_page', () => this.target(handle), async entry => {
-      const result = await entry.worker.openPage(handle, pageId);
-      if (result.documentHandle) this.handles.set(result.documentHandle, entry);
-      return result;
-    }));
+  openPage(handle: string, pageId: string, signal?: AbortSignal) {
+    return this.use('open_page', handle, entry =>
+      this.newHandle('open_page', () => entry.worker.openPage(handle, pageId, signal)));
   }
-  inspect(handle: string) { return this.dispatch('inspect_document', () => this.target(handle), e => e.worker.inspect(handle)); }
+  inspect(handle: string) { return this.use('inspect_document', handle, e => e.worker.inspect(handle)); }
   execute(handle: string, code: string, save: SaveMode = 'wait', options: ExecuteOptions = {}) {
     if (options.scope==='management') return this.exclusive(async()=>{
       const entry=this.target(handle);
@@ -208,7 +246,7 @@ export class Gateway implements GatewayApi {
         await this.releaseEntries([...this.workers.values()]);
       }
     });
-    return this.dispatch('execute_code', () => this.target(handle), e => e.worker.execute(handle, code, save, options));
+    return this.use('execute_code', handle, e => e.worker.execute(handle, code, save, options));
   }
   queuedByUrl(url: string, queueId: string, cancel: boolean) {
     const { fileId } = parseDocument(url, this.baseUrl);
@@ -221,7 +259,7 @@ export class Gateway implements GatewayApi {
     const queue=this.target(handle).worker.queue;
     return cancel ? queue.cancel(queueId) : queue.status(queueId);
   }
-  flush(handle: string) { return this.dispatch('flush_document', () => this.target(handle), e => e.worker.flush(handle)); }
+  flush(handle: string) { return this.use('flush_document', handle, e => e.worker.flush(handle)); }
   async exportSavedFill(url: string, shapeId: string, pageId?: string, snapshotId?: string) {
     const target = documentPage(url, this.baseUrl, pageId);
     const read = this.reader?.readFill?.bind(this.reader);
@@ -229,11 +267,11 @@ export class Gateway implements GatewayApi {
     return this.dispatch('export_saved_fill', () => this.workers.get(this.key(target.fileId)) ?? this.create(target.fileId),
       entry => entry.worker.readSaved(() => read(target, shapeId, snapshotId), 'export_saved_fill'));
   }
-  export(handle: string, args: ExportOptions) { return this.dispatch('export_shape', () => this.target(handle), e => e.worker.export(handle, args)); }
+  export(handle: string, args: ExportOptions) { return this.use('export_shape', handle, e => e.worker.export(handle, args)); }
   closeDocument(handle: string) {
-    return this.dispatch('close_document', () => this.target(handle), async entry => {
+    return this.use('close_document', handle, async entry => {
       const result = await entry.worker.closeDocument(handle); this.handles.delete(handle);
-      return { ...result, remainingFileHandles: [...this.handles.values()].filter(owner=>owner.fileId===entry.fileId).length, remainingHandles: this.handles.size };
+      return { ...result, remainingFileHandles: [...this.handles.values()].filter(owner=>owner.entry.fileId===entry.fileId).length, remainingHandles: this.handles.size };
     });
   }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) {
@@ -295,7 +333,7 @@ export class Gateway implements GatewayApi {
       await entry.disposing;
       if (this.workers.get(entry.key)!==entry) return;
       await entry.worker.shutdown(discard);
-      for (const [handle,owner] of this.handles) if (owner===entry) this.handles.delete(handle);
+      for (const [handle,owner] of this.handles) if (owner.entry===entry) this.handles.delete(handle);
       this.workers.delete(entry.key);
     }));
     const failed=results.find(r=>r.status==='rejected');
@@ -320,6 +358,7 @@ export class Gateway implements GatewayApi {
     ]);
     const failure=results.find(r=>r.status==='rejected');
     if (failure?.status==='rejected') {this.stopping=false;throw failure.reason;}
+    clearInterval(this.sweeper);
     this.handles.clear(); this.workers.clear();
     this.reader?.clear();
   }

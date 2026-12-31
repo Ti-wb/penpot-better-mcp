@@ -42,6 +42,8 @@ Only idle editors can be evicted. The ten-minute timer retries a failed close ne
 
 The gateway accepts 32 operations per file, 128 globally and up to 128 handles including opening reservations. HTTP bodies are limited to 1 MiB and scripts to 100,000 characters. Cancellation applies to waiting file edits only. A versioned edit waits for previous saves, prepares the correct page and checks the snapshot immediately before dispatch. The script checks context in the same call. Exports check separately.
 
+Unused handles expire after `PENPOT_HANDLE_TTL_MS` (default one hour, checked at least once per minute). At capacity a successful open can replace the least recently used handle idle for `PENPOT_IDLE_MS` (default ten minutes). Queued and running operations pin their handles. A cancelled open does not publish a handle. Closing an empty worker still checks saves. Browser reclamation alone leaves valid handles reusable.
+
 `scope:"management"` blocks new calls, drains prior work and saves, runs the authorized script, then clears all handles and caches. A pending recovery blocks this operation. Arbitrary JavaScript must be trusted to declare this scope. The scheduler cannot enforce a cross-system transaction or limit `penpotMgmt` to one file.
 
 ## Saving and review
