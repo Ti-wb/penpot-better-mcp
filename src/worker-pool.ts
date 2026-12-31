@@ -43,7 +43,8 @@ export class WorkerPool {
         // Saved reads and closing evicted handles need no new browser slot.
         // Resident workers still acquire their slot to exclude concurrent eviction.
         if (operation === 'close_document' || operation === 'read_document') {
-          await slot.closing;
+          const closing = slot.closing;
+          if (closing) await this.diagnostics.span('workerWaitMs', () => closing);
           if (!this.resident.has(slot)) return task();
         }
         await this.diagnostics.span('workerWaitMs', () => this.acquire(slot, wait));

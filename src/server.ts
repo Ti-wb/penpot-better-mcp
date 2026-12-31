@@ -96,8 +96,8 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, safe(async (args, signal) => {
     const outcome = await gateway.apply!(args, signal);
-    const stalled = 'editorStalled' in outcome && outcome.editorStalled;
-    return { ...json(outcome), ...(!outcome.dryRun && { _meta: { saveState: 'confirmed', ...(stalled && {editorStalled:true}) } }) };
+    if (outcome.dryRun) return json(outcome);
+    return { ...json(outcome), _meta: { saveState:outcome.saveState, ...(outcome.editorStalled && {editorStalled:true}) } };
   }));
   server.registerTool('open_document', { description: 'Open an editor file URL in a managed headless browser. Returns a handle bound to the file and to page-id when the URL specifies it. Use open_page to select another page with a new handle.', inputSchema: openDocument, annotations: { readOnlyHint: true, openWorldHint: true } }, safe(async (args, signal) => {
     const opened = await gateway.open(args.url, signal);

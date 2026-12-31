@@ -182,10 +182,11 @@ export async function unsettledEditor(config: Config, url: string) {
     // containing a position reached after multiple timer callbacks.
     const beforeBlur = refused;
     const position = new RegExp(marker+'x_([0-9]+)','g');
-    const flush = page.waitForRequest(request => saves.test(request.url()) &&
-      [...(request.postData() ?? '').matchAll(position)].some(match=>Number(match[1]) > 1), {timeout:5000});
-    await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
-    await flush;
+    await Promise.all([
+      page.waitForRequest(request => saves.test(request.url()) &&
+        [...(request.postData() ?? '').matchAll(position)].some(match=>Number(match[1]) > 1), {timeout:5000}),
+      page.evaluate(()=>window.dispatchEvent(new Event('blur'))),
+    ]);
     const recheck = Date.now();
     await assert.rejects(gateway.acknowledge(url,first.recovery.id,first.snapshotId),{code:'UNSAVED_EDITOR'});
     const recheckMs = Date.now()-recheck;

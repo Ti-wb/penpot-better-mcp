@@ -103,6 +103,44 @@ function gateway(changes: ChangeStore, adapter: Partial<DesignAdapter> = {}, jou
   }) }, journal);
 }
 
+async function connect(t: test.TestContext, g: Gateway) {
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer(g, { name: 'local', role: 'edit' });
+  const client = new Client({ name: 'test', version: '1' });
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return client;
+}
+
+test('a browser batch reports a stall through MCP and a dry run leaves the reset notice for the next script', async t => {
+  let saved = before, scripts = 0;
+  const g = gateway({writeMode:'browser',snapshot:async()=>saved,submit:unexpected}, {
+    open:async()=>({content:[]}),
+    async execute() {
+      if (++scripts === 1) {
+        saved = structuredClone(before);
+        saved.objects[id].name = 'New';
+        saved.revn++;
+        Object.assign(this,{stalled:true});
+      }
+      return {content:[{type:'text',text:'{"result":{"ids":{}}}'}],_meta:{saveState:'confirmed'}};
+    },
+    async close() { Object.assign(this,{stalled:false}); },
+  });
+  t.after(()=>g.shutdown());
+  const {documentHandle} = await g.open(link);
+  const client = await connect(t,g);
+  const apply = (dryRun:boolean) => client.callTool({name:'apply_changes',arguments:{...input,dryRun}});
+  const execute = () => client.callTool({name:'execute_code',arguments:{documentHandle,code:'return 1;'}});
+  assert.deepEqual((await apply(false))._meta,{saveState:'confirmed',editorStalled:true});
+  const plan = await apply(true);
+  assert(!plan.isError && !plan._meta);
+  assert.equal(scripts,1);
+  assert.equal((await execute())._meta?.pluginStorageReset,true);
+  assert.equal((await execute())._meta?.pluginStorageReset,undefined);
+});
+
 test('open and apply can cancel while the previous file worker is closing', { timeout: 5000 }, async t => {
   let release!: () => void;
   const closing = new Promise<void>(resolve => { release = resolve; });
@@ -145,12 +183,7 @@ test('queue admission, inspection and cancellation by URL stay scoped to the cli
   });
   await assert.rejects(g.apply!({ ...input, queueId: nextId }), { code: 'ALREADY_QUEUED' });
   // Clients can pass the same uppercase UUID they used when submitting the batch.
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  const server = createMcpServer(g, { name: 'local', role: 'edit' });
-  const client = new Client({ name: 'test', version: '1' });
-  t.after(async () => { await client.close(); await server.close(); });
-  await server.connect(serverTransport);
-  await client.connect(clientTransport);
+  const client = await connect(t,g);
   const result = await client.callTool({ name: 'queued_edit',
     arguments: { url: link, queueId: nextId.toUpperCase(), cancel: true } });
   assert.deepEqual(result.content, [{ type: 'text', text: '{"cancelled":true}' }]);

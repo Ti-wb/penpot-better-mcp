@@ -234,11 +234,11 @@ export class DocumentWorker {
         fileId: before.fileId, pageId: before.pageId, route: plan.route, reason: plan.reason,
         operationCount: batch.operations.length, targetCount: plan.patches.length,
       };
-      if (batch.dryRun) return { ...info, dryRun: true, snapshotId: before.snapshotId };
+      if (batch.dryRun) return { ...info, dryRun: true as const, snapshotId: before.snapshotId };
       const page = targetPage(target, before.pageId);
       const dispatch = async () => {
         const verified = await this.commitBatch(page, before, plan, job, reply);
-        return { ...info, ...verified, dryRun: false, saveState: 'confirmed' as const,
+        return { ...info, ...verified, dryRun: false as const, saveState: 'confirmed' as const,
           ...(plan.route === 'browser' && this.adapter.stalled && {editorStalled:true}) };
       };
       if (plan.route === 'browserless') { job.wait?.check(); job.wait?.finish(); return dispatch(); }

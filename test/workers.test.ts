@@ -235,6 +235,7 @@ test('waiting for an active eviction does not grant another full read save budge
   const closing = gate(), release = gate();
   let now = 1000;
   t.mock.method(Date,'now',()=>now);
+  t.mock.method(performance,'now',()=>now);
   const f = fixture(1,600_000,undefined,{clear() {}, read:async()=>ok});
   const g = f.gateway;
   t.after(async()=>{ release.resolve(); await g.shutdown(); });
@@ -252,6 +253,9 @@ test('waiting for an active eviction does not grant another full read save budge
   release.resolve();
   await Promise.all([other,read]);
   assert.deepEqual(budgets,[5000]);
+  const timing = f.events.find(e=>e.operation==='read_document' && e.event==='request');
+  assert.equal(timing?.workerWaitMs,15_000);
+  assert.equal(timing?.totalMs,15_000);
   assert.equal((await g.pendingReviews()).count,0);
 });
 
