@@ -62,12 +62,12 @@ export class DocumentWorker {
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
 
-  private async savePending() {
-    await this.protect(async()=>{ await this.adapter.flushPending(); await this.saved(); });
+  private async savePending(limitMs?: number) {
+    await this.protect(async()=>{ await this.adapter.flushPending(limitMs); await this.saved(); });
   }
-  async drainEditor() {
-    if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending());
-    else await this.savePending();
+  async drainEditor(limitMs?: number) {
+    if (this.scheduler) await this.scheduler.run('read_document',()=>this.savePending(limitMs));
+    else await this.savePending(limitMs);
   }
 
   private serial<T>(operation: Operation, task: () => Promise<T>, job?: QueuedEdit): Promise<T> {
@@ -96,8 +96,10 @@ export class DocumentWorker {
           // The previous writer can belong to another client. Only a saved
           // read may cross a failed save, after that writer has paused the file.
           try {
-            await this.queue.switchTo(this);
-            if (!usesEditor || operation === 'apply_changes') await this.drainEditor();
+            const deadline = operation === 'read_document' ? Date.now() + 20_000 : undefined;
+            const remaining = () => deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
+            await this.queue.switchTo(this, remaining());
+            if (!usesEditor || operation === 'apply_changes') await this.drainEditor(remaining());
           } catch (error) {
             if (operation !== 'read_document' || !(error instanceof GatewayError) ||
                 error.code !== 'SAVE_UNCONFIRMED' || !error.outcomeUnknown ||
@@ -222,7 +224,7 @@ export class DocumentWorker {
         await store.submit(before, direct.changes);
         ids = direct.tempIdToRealId;
       } else {
-        this.queue.defer(this, () => this.drainEditor());
+        this.queue.defer(this, limitMs => this.drainEditor(limitMs));
         const result = await this.adapter.execute(page, code!, 'wait', this.beforeRescue(reply));
         const item = result.content.find(part => part.type === 'text');
         const body = item?.type === 'text' ? JSON.parse(item.text) : undefined;
@@ -282,7 +284,7 @@ export class DocumentWorker {
       // reauthorize and accept the ETag. There is no offline cache hit.
       if (!this.adapter.onSaveRequest) this.reader?.invalidate?.(target.fileId);
       // Keep an intent through deferred edits, until this editor confirms saving.
-      this.queue.defer(this,()=>this.drainEditor());
+      this.queue.defer(this, limitMs => this.drainEditor(limitMs));
       try {
         checkCancelled(job);
         job.state='dispatched';

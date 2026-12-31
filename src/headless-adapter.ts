@@ -29,7 +29,9 @@ function rejectionCode(result: CallToolResult): string | undefined {
   } catch { return undefined; }
 }
 
-interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; }
+interface TaskOptions { previewSignal?: AbortSignal; onTimeout?: OnTimeout; saveDeadline?: number; }
+const saveWaitMs = 30_000;
+const saveRecheckMs = 3_000;
 
 interface Editor {
   target: DocumentTarget;
@@ -45,6 +47,7 @@ interface Editor {
   saveActivity: number;
   saveFailed: boolean;
   needsSaveCheck: boolean;
+  saveStuck?: boolean;
 }
 
 // Some CDP and Playwright calls ignore the page's default timeout when a
@@ -168,18 +171,25 @@ export class HeadlessAdapter implements DesignAdapter {
       if (!this.session) throw new GatewayError('PLUGIN_UNAVAILABLE', 'The managed session disconnected before dispatch. Reopen the document.');
       args = { ...args, sessionId: this.session.id };
     }
+    const remaining = (ms: number) => options.saveDeadline === undefined ? ms :
+      Math.max(1, Math.min(ms, options.saveDeadline - Date.now()));
     let result: CallToolResult;
     try {
-      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: this.config.timeoutMs, signal:options.previewSignal }));
+      result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, CallToolResultSchema,
+        { timeout: remaining(this.config.timeoutMs), signal:options.previewSignal }));
       if (lostTask(result)) throw new Error('Official plugin task outcome unknown');
       // The official plugin logs execution results to Chromium's console. Its
       // console cache retains returned object graphs even after GC (over 1 GiB
       // for twenty 3,000-shape reads). MCP already captured the result/logs;
       // release only inspector references, preserving plugin storage/history.
       const devtools = this.editor?.devtools;
-      if (devtools) await within(5000, devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
+      if (devtools) await within(remaining(5000), devtools.send('Runtime.discardConsoleEntries')).catch(() => {});
     }
     catch {
+      // This fixed no-op can only wait for an earlier save. Keep its tab
+      // available for a local review instead of discarding in-memory edits.
+      if (options.saveDeadline !== undefined)
+        throw new GatewayError('SAVE_UNCONFIRMED', 'The native save check did not finish. Inspect read_document before resuming.', true);
       if (options.previewSignal && !this.editor?.pending) {
         // The fixed read cannot edit. Retire a still-running plugin task, but
         // never create a write recovery record for a lost preview alone.
@@ -201,7 +211,10 @@ export class HeadlessAdapter implements DesignAdapter {
     }
     const failure = persistenceError(result);
     if (failure) {
-      if (this.editor) this.editor.file.epoch++;
+      if (this.editor) {
+        this.editor.file.epoch++;
+        if (failure.code === 'SAVE_UNCONFIRMED') this.editor.saveStuck = true;
+      }
       throw failure;
     }
     return normalizeUpstreamResult(result);
@@ -439,28 +452,35 @@ export class HeadlessAdapter implements DesignAdapter {
     if (this.editor) this.editor.nativeSave = native;
   }
 
-  private waitForSave() {
-    return this.diagnostics.span('saveMs', () => this.confirmSave());
-  }
-
-  private async confirmSave() {
-    this.observeLoss();
+  private async waitForSave(limitMs = saveWaitMs) {
     const editor = this.editor;
     if (!editor) return;
+    const deadline = Date.now() + Math.min(limitMs, editor.saveStuck ? saveRecheckMs : saveWaitMs);
+    try {
+      await this.diagnostics.span('saveMs', () => this.confirmSave(editor, deadline));
+      editor.saveStuck = false;
+    } catch (error) {
+      if (error instanceof GatewayError && error.code === 'SAVE_UNCONFIRMED') editor.saveStuck = true;
+      throw error;
+    }
+  }
+
+  private async confirmSave(editor: Editor, deadline: number) {
+    this.observeLoss();
     if (editor.lost && editor.lostWrites) throw new GatewayError('SAVE_UNCONFIRMED', 'The browser was lost before saving could be confirmed. Use read_document and review any pending recovery.', true);
     if (editor.lost || !editor.ready) return;
     if (editor.nativeSave) {
-      if (!editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
+      if (!editor.saveStuck && !editor.needsSaveCheck && !editor.saves.size && !editor.saveFailed) return;
       // A thrown script can have made edits before skipping the official
       // handler's final await. Only a fresh successful, same-workspace
       // no-op can supply that missing native save barrier.
-      const result = await this.checkedCall(editor.target, 'return true;');
+      const result = await this.checkedCall(editor.target, 'return true;', 'page', {saveDeadline:deadline});
       this.observeLoss();
       if (!result.isError && editor === this.editor && !editor.lost && !editor.needsSaveCheck &&
           !editor.saves.size && !editor.saveFailed) return;
       throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot did not confirm saving in the original editor. Inspect the saved version before editing.', true);
     }
-    return this.confirmLegacySave(editor);
+    return this.confirmLegacySave(editor, deadline);
   }
 
   private pageState(editor: Editor, deadline: number, flush = false) {
@@ -498,10 +518,9 @@ export class HeadlessAdapter implements DesignAdapter {
     return 'rescue_unconfirmed';
   }
 
-  private async confirmLegacySave(editor: Editor) {
+  private async confirmLegacySave(editor: Editor, deadline: number) {
     // A previous request can complete while newer edits remain buffered.
     // Always inspect the leave-page guard, even after an earlier clean flush.
-    const deadline = Date.now() + 30_000;
     let stable = 0, last = Date.now(), activity = editor.saveActivity;
     try {
       while (Date.now() < deadline) {
@@ -527,7 +546,7 @@ export class HeadlessAdapter implements DesignAdapter {
         await new Promise(r => setTimeout(r, 50));
       }
     } catch { /* A closed/crashed page also leaves the save unconfirmed. */ }
-    throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Inspect the document before closing or repeating edits.', true);
+    throw new GatewayError('SAVE_UNCONFIRMED', 'Penpot has not confirmed saving. Inspect read_document and review any pending recovery. Do not replay the edit.', true);
   }
 
   private describe(target: DocumentTarget) {
@@ -630,6 +649,7 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
 
   async prepareExecution(target: DocumentTarget) {
     this.assertCertain(target);
+    if (this.editor?.saveStuck) await this.waitForSave();
     await this.activate(target, 'execute');
     this.assertCertain(target);
   }
@@ -681,10 +701,10 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     return { content: [{ type: 'text', text: JSON.stringify({ fileId: target.fileId, saved: true }) }] };
   }
 
-  async flushPending() {
+  async flushPending(limitMs?: number) {
     this.observeLoss();
     if (this.editor?.lost) await this.close();
-    else await this.waitForSave();
+    else await this.waitForSave(limitMs);
   }
 
   async preview(target: DocumentTarget, ids: string[], signal: AbortSignal, options: PreviewOptions) {

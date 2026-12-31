@@ -406,8 +406,9 @@ test('the first read across a failed save returns labelled saved data and keeps 
     let flushes = 0, reads = 0, denied = false;
     const g = new Gateway(() => {
       let dirty = false;
-      return { ...adapter(), execute: async () => { dirty = true; return ok; }, flushPending: async () => {
+      return { ...adapter(), execute: async () => { dirty = true; return ok; }, flushPending: async limitMs => {
         if (!dirty) return;
+        assert(limitMs && limitMs > 0 && limitMs <= 20_000);
         flushes++;
         throw new GatewayError('SAVE_UNCONFIRMED', 'uncertain', true);
       } };

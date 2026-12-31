@@ -14,9 +14,13 @@ function adapterWith(editor: Record<string, unknown>) {
       saveActivity: 0, saveFailed: false, needsSaveCheck: true, ...editor}});
   return adapter;
 }
-async function settle(t: test.TestContext, promise: Promise<unknown>) {
+async function settle(t: test.TestContext, promise: Promise<unknown>, tick = 1000) {
   let done = false; const result = promise.then(value => ({value}), error => ({error})).finally(() => { done = true; });
-  for (let second = 0; second < 31 && !done; second++) { for (let i = 0; i < 20; i++) await Promise.resolve(); t.mock.timers.tick(1000); await new Promise(resolve => setImmediate(resolve)); }
+  for (let i = 0; i < 31 && !done; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (!done) t.mock.timers.tick(tick);
+  }
+  await new Promise(resolve => setImmediate(resolve));
   assert(done, 'the call never settled'); return result as Promise<{value?: unknown; error?: unknown}>;
 }
 
@@ -31,6 +35,52 @@ test('a frozen page reports an unconfirmed save instead of waiting forever', asy
   const adapter = adapterWith({page: {isClosed: () => false, evaluate: never}});
   const {error} = await settle(t, adapter.flushPending());
   assert(error instanceof GatewayError); assert.equal(error.code, 'SAVE_UNCONFIRMED');
+});
+
+test('a stalled legacy save gets a short recheck until an actual confirmation', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  let frozen = true;
+  const adapter = adapterWith({page:{isClosed:()=>false,
+    evaluate: async () => frozen ? never() : {saved:true,buffered:false}}});
+  async function timeout(expected: number) {
+    const start = Date.now();
+    const {error} = await settle(t, adapter.flushPending(20_000));
+    assert(error instanceof GatewayError && error.code === 'SAVE_UNCONFIRMED' && error.outcomeUnknown);
+    assert.equal(Date.now() - start, expected);
+    assert(adapter.hasResources);
+  }
+  await timeout(20_000);
+  await timeout(3_000);
+  frozen = false;
+  assert.deepEqual(await settle(t,adapter.flushPending(), 50), {value:undefined});
+  frozen = true;
+  await timeout(20_000);
+});
+
+test('a lost native save probe keeps the original editor and limits retries without replaying edits', async () => {
+  const limits: number[] = [];
+  const adapter = adapterWith({nativeSave:true,page:{isClosed:()=>false}});
+  const original = adapter['editor']!;
+  let stuck = true;
+  Object.assign(adapter, {client:{callTool: async (req: any, _: unknown, options: {timeout:number}) => {
+    limits.push(options.timeout);
+    assert.match(req.arguments.code,/return true;/);
+    if (stuck) throw Error('timeout');
+    return ok;
+  }}});
+  for (const budget of [20_000, 3000]) {
+    await assert.rejects(adapter.flushPending(20_000), {code:'SAVE_UNCONFIRMED',outcomeUnknown:true});
+    assert.equal(adapter['editor'], original);
+    assert(original.pending);
+    assert(limits.at(-1)! > 0 && limits.at(-1)! <= budget);
+  }
+  stuck = false;
+  await adapter.flushPending();
+  assert(!original.pending);
+  original.needsSaveCheck = true;
+  await adapter.flushPending();
+  assert.equal(limits.length,4);
+  assert(limits[3] > 3000);
 });
 
 test('a stalled context does not prevent forced browser and client cleanup', async t => {
