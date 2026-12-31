@@ -6,7 +6,27 @@ The first README chart and table compare two routes through Better MCP (reads on
 
 ## Batch PNG previews
 
-Warm HTTP MCP calls alternated on local Penpot 2.20.0. Times show **median / slowest**. The previous Plugin script from `3709b14` took up to ten boards per request. The updated script looks up each board directly by ID and handles 40 mobile boards in one request. Both kept the official layout wait and checked version and permissions before and after each batch. The three files had 243, 641 and 969 objects, including Chinese and English text, images and transparency. Every PNG matched the official `export_shape` output in every round.
+### Memory and preview scale on 2.20.0
+
+We used 40 mobile boards (390 × 844) with 969 objects, including image fills, transparency and Chinese and English text. On a shared six-vCPU host with Chromium and SwiftShader, we ran three live batches per editor in baseline, tuned, tuned, baseline order. A fifth editor alternated native thumbnail scales, captured a full 1× batch in 4.494 s and replayed it eight times. The timer includes both saved-version and permission checks. All 1,320 PNGs matched the reference bytes by SHA-256. The references came from individual `export_shape` calls for 1× and separate native `shape.export` calls at each smaller scale.
+
+| 40 boards · warm HTTP MCP | Calls | Median · ms | Slowest · ms | Under 1 s |
+|---|---:|---:|---:|---:|
+| 1× live on `1533bba` | 6 | 2,970 | 3,777 | 0 |
+| 1× live after tuning | 6 | 2,948 | 3,336 | 0 |
+| 0.5× live (195 × 422) | 6 | 2,551.5 | 2,991 | 0 |
+| 0.25× live (98 × 211) | 6 | 1,214.5 | 1,636 | 1 |
+| 1× snapshot replay | 8 | 437.5 | 536 | 8 |
+
+Live 1× missed the one-second target. A warm 2.20 page can settle during the initial snapshot check. The managed editor also limits V8 heap growth between collections, which can mean more frequent collection on large edits. For the live 1× comparison, peak summed RSS was **2,018 → 1,744 MiB** and the highest PSS just after a call was 1,697 → 1,425 MiB. Median opening time including a saved read was 8.606 → 8.493 s (two starts per build). Median CPU time per 1× batch increased from 8.025 to 8.940 CPU seconds. We measured Node and its Chromium descendants. RSS sampling every 75 ms may miss brief spikes and count shared memory more than once. Host load varied and rose during the thumbnail test. This run shows little change in live 1× latency.
+
+We also rotated the modes in a single warm editor over six rounds without resource sampling. Median / slowest times in milliseconds were **2,648.5 / 3,044** for a fresh 1× capture, **1,366.5 / 1,766** at 0.5×, **857 / 1,105** at 0.25× and **355.5 / 371** for immediate 1× replay. All 960 PNGs matched. Four of six 0.25× calls and all six replays took less than a second. The host was less busy during these rounds, so the time differences between runs cannot be attributed to sampling alone.
+
+[Snapshot replay](agent-guide.md#batch-board-previews) uses a prior capture and still probes the editor. It saves no rendering work on a miss. The CPU raster experiment differed on all 40 boards. An experimental WebGL optimization reduced just the render step from 2.398 to 1.013 s on this file but depended on internal shaders and framebuffer operations. Both experiments stayed out of the gateway.
+
+### Earlier batching comparison
+
+Warm HTTP MCP calls alternated on local Penpot 2.20.0. Times show **median / slowest**. The previous Plugin script from `3709b14` took up to ten boards per request. The script in `1533bba` looks up each board directly by ID and handles 40 mobile boards in one request. Both kept the official layout wait and checked version and permissions before and after each batch. The three files had 243, 641 and 969 objects, including Chinese and English text, images and transparency. Every PNG matched the official `export_shape` output in every round.
 
 | Boards | Rounds | Previous · s | Updated · s | Median speedup |
 |---|---:|---:|---:|---:|

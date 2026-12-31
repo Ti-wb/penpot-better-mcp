@@ -1,4 +1,4 @@
-import { previewBoards, type PreviewInput } from './preview.js';
+import { previewBoards, type PreviewCache, type PreviewInput } from './preview.js';
 import { conflict, directChanges, planBatch, pluginCode, unconfirmed, verifyBatch,
   type Batch, type IdMap, type Plan, type Snapshot } from './changes.js';
 import type { RecoveryJournal } from './recovery.js';
@@ -23,8 +23,12 @@ export class DocumentWorker {
     readonly queue = new FileQueue(), private readonly reader?: SavedDocumentReader,
     private readonly recovery?: {journal:RecoveryJournal;fileId:string},
     private readonly onIdleClose?: () => void,
-    private readonly publish?: (handle: string) => void) {
-    this.adapter.onSaveRequest?.(id=>this.reader?.invalidate?.(id));
+    private readonly publish?: (handle: string) => void,
+    private readonly previews: PreviewCache = {}) {
+    this.adapter.onSaveRequest?.(id => {
+      this.reader?.invalidate?.(id);
+      if (this.previews.batch?.fileId === id) this.previews.batch = undefined;
+    });
   }
   get documentCount() { return this.documents.size; }
 
@@ -53,6 +57,7 @@ export class DocumentWorker {
     this.queue.saved(this);
   }
   async retire() {
+    if (this.previews.batch && this.documents.has(this.previews.batch.handle)) this.previews.batch = undefined;
     await this.protect(async()=>{ await this.adapter.close(); await this.saved(); });
   }
   private async closeAdapter() { await this.retire(); this.scheduler?.closed(); }
@@ -297,13 +302,14 @@ export class DocumentWorker {
       if (!target.pageId || !this.reader?.changes || !this.adapter.preview)
         throw new GatewayError('PREVIEW_UNAVAILABLE', 'Open a page with an edit connection and saved reads enabled.');
       await this.savePending();
-      return previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal);
+      return previewBoards(target, input, this.reader.changes, this.adapter.preview.bind(this.adapter), signal, this.previews);
     }, {state:'waiting',signal});
   }
   export(handle: string, args: ExportOptions) { return this.serial('export_shape', () => this.adapter.exportShape(this.target(handle), args)); }
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>) { return this.serial(name, () => this.adapter.documentation(name, args)); }
   /** Only the gateway can retire an unused handle without a client close. */
   release(handle: string) {
+    if (this.previews.batch?.handle === handle) this.previews.batch = undefined;
     const target = this.documents.get(handle);
     if (target) { this.adapter.release(target); this.documents.delete(handle); }
   }
@@ -333,7 +339,6 @@ export class DocumentWorker {
       await this.diagnostics.run('shutdown', performance.now(), 0,
         () => this.scheduler ? this.scheduler.close(close) : close(), this.scheduler?.id);
     } catch (error) { this.stopping = false; this.scheduleIdle(); throw error; }
-    for (const target of this.documents.values()) this.adapter.release(target);
-    this.documents.clear();
+    for (const handle of this.documents.keys()) this.release(handle);
   }
 }

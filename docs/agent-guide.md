@@ -91,11 +91,15 @@ With an edit credential, call `export_shape({url, shapeId, mode:"fill", pageId, 
 
 ## Batch board previews
 
-For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 2–40 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one live Plugin task. Concurrent changes can invalidate the entire response.
+For PNG previews use `preview_boards({documentHandle, boardIds, expectedSnapshotId})` with an edit connection. Pass 2–40 distinct board UUIDs on the handle's page. The snapshot is optional. The gateway flushes earlier edits and checks saved permissions and version before and after one Plugin task. Concurrent changes can invalidate the entire response.
 
 The first text block lists `boards` in input order. Each has an `image` index into MCP content plus pixel dimensions, or an individual `error`. If every board fails the tool returns an error.
 
-Output is 1× PNG with limits of 16,384 pixels per side, 16 million pixels and 8 MiB of PNGs in total. Allow for base64 overhead. Split large requests, especially on a shared exporter or if the 45-second preview deadline is tight. For example, 40 mobile boards at 390 × 844 fit the pixel budget. Only 11 desktop boards at 1440 × 960 fit. Use `export_shape` for single images, fills, SVG or selection.
+The default is a fresh 1× PNG per board. For an overview, add `scale: 0.25` or `scale: 0.5` to render smaller PNGs directly in Penpot. Inspect the returned dimensions for fractional sizes. For example, 390 × 844 at 0.25× produced 98 × 211 on 2.20.
+
+For repeated checks, include `reuse: "snapshot"` on **both** calls. The first call captures the images. A later request for all or a subset can reuse those bytes in any order with the same handle, login, file, page, saved snapshot and scale. Check `source` (`live` or `snapshot`) and `capturedAt` in the first block. A missing image or a different version triggers a fresh batch. A stale `expectedSnapshotId` still fails. The gateway retains at most one complete batch in memory, up to 8 MiB. Closing its handle or retiring the editor discards it. Omit `reuse` to force fresh rendering for unsaved changes or newly loaded fonts and images.
+
+Limits apply to source boards even for thumbnails. Allow at most 16,384 pixels per side, 16 million pixels and 8 MiB of PNGs in total. Allow for base64 overhead. Split large requests, especially on a shared exporter or if the 45-second preview deadline is tight. For example, 40 mobile boards at 390 × 844 fit the pixel budget. Only 11 desktop boards at 1440 × 960 fit. Use `export_shape` for single images, fills, SVG or selection.
 
 ## Concurrent work
 

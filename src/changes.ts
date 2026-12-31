@@ -39,6 +39,8 @@ export type Batch = z.output<typeof batchSchema>;
 export type BatchInput = z.input<typeof batchSchema>;
 export type Shape = Record<string, unknown>;
 export interface Snapshot {
+  /** Opaque, process-local identity. Never retain or disclose the cookie. */
+  session?: symbol;
   snapshotId: string;
   fileId: string;
   pageId: string;

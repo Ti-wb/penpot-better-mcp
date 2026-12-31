@@ -1,6 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { DesignAdapter } from './adapter.js';
+import type { DesignAdapter, PreviewOptions } from './adapter.js';
 import { rootId, type ChangeStore, type Snapshot } from './changes.js';
 import type { DocumentTarget } from './document.js';
 import { GatewayError } from './errors.js';
@@ -8,15 +8,26 @@ import { checkPng } from './png.js';
 import { readSignal } from './read-retry.js';
 
 export const maxPreviewBoards = 40;
+export const previewLayoutMs = 200;
 const maxPixels = 16_000_000, maxSide = 16_384, maxBytes = 8 * 1024 * 1024;
 const uuid = z.string().uuid().toLowerCase();
 export const previewSchema = z.strictObject({
   documentHandle: uuid,
+  scale: z.union([z.literal(1),z.literal(0.5),z.literal(0.25)]).optional(),
+  reuse: z.literal('snapshot').optional(),
   boardIds: z.array(uuid).min(2).max(maxPreviewBoards).refine(ids => new Set(ids).size === ids.length, 'Use distinct board IDs.'),
   expectedSnapshotId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type PreviewInput = z.input<typeof previewSchema>;
 type Item = { id: string; error?: string; image?: number; width?: number; height?: number };
+
+type Capture = {
+  handle: string; session: symbol; fileId: string; pageId: string; snapshotId: string;
+  scale: PreviewOptions['scale']; capturedAt: string;
+  pngs: Map<string, { width: number; height: number; bytes: Buffer }>;
+};
+// One opt-in batch for the entire gateway. Only verified PNG bytes survive.
+export interface PreviewCache { batch?: Capture; }
 
 function area(width: unknown, height: unknown) {
   if (typeof width !== 'number' || typeof height !== 'number' || !(width > 0 && height > 0) ||
@@ -39,10 +50,13 @@ function plan(snapshot: Snapshot, ids: string[]) {
 }
 
 // Fixed Plugin code. No user JavaScript, external renderer or filesystem output.
-// Keep the official layout wait for the first group. Return compact base64, using
-// a local encoder on older Chromium / Plugin combinations.
-export function previewCode(ids: string[], pageId: string, concurrency = 1) {
+// For cold and legacy 1x exports, let the official helper handle layout.
+// Other paths wait once for the remaining layout time before exporting.
+export function previewCode(ids: string[], pageId: string, concurrency = 1, scale: PreviewOptions['scale'] = 1, waitMs = previewLayoutMs) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw new RangeError('Invalid preview concurrency');
+  if (![1,0.5,0.25].includes(scale) || !Number.isInteger(waitMs) || waitMs < 0 || waitMs > previewLayoutMs)
+    throw new RangeError('Invalid preview scale or delay');
+  if (!ids.length) return 'return penpot.currentPage?.id === ' + JSON.stringify(pageId) + ' ? [] : null;';
   return `
 const encode = bytes => {
   if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
@@ -56,7 +70,9 @@ const encode = bytes => {
   return s;
 };
 const items = [], page = ${JSON.stringify(pageId)}, ids = ${JSON.stringify(ids)}, limit = ${concurrency};
-let first = true, total = 0, pixels = 0;
+const scale = ${scale};
+let first = ${scale === 1 && waitMs === previewLayoutMs}, total = 0, pixels = 0;
+if (!first && ${waitMs} > 0) await new Promise(resolve => setTimeout(resolve, ${waitMs}));
 const render = async id => {
   try {
     // The utility walks the shape tree. Page lookup avoids one scan per board.
@@ -68,7 +84,8 @@ const render = async id => {
       return {id,error:'BOARD_TOO_LARGE'};
     // Reserve pixels synchronously in input order, before the first await.
     pixels += w*h;
-    const bytes = first ? await penpotUtils.exportImage(shape,'shape',false) : await shape.export({type:'png'});
+    const bytes = first ? await penpotUtils.exportImage(shape,'shape',false)
+      : await shape.export(scale === 1 ? {type:'png'} : {type:'png',scale});
     first = false;
     if (!bytes?.length || bytes[0] !== 137) return {id,error:'INVALID_IMAGE'};
     if (bytes.length > ${maxBytes}) return {id,error:'RESPONSE_TOO_LARGE'};
@@ -99,7 +116,7 @@ const exported = z.array(z.union([
   z.strictObject({id:uuid, data:z.string().min(4).max(4 * Math.ceil(maxBytes / 3))}),
 ])).max(maxPreviewBoards);
 
-function images(result: CallToolResult, requested: Item[]) {
+function images(result: CallToolResult, requested: Item[], capture?: Capture) {
   const failed = () => new GatewayError('PREVIEW_FAILED', 'The plugin did not return the requested boards. Check the active page and try a smaller batch.');
   const part = result.content.find(item => item.type === 'text');
   if (result.isError || part?.type !== 'text' || part.text.length > 12 * 1024 * 1024) throw failed();
@@ -121,6 +138,7 @@ function images(result: CallToolResult, requested: Item[]) {
     total += bytes.length;
     if (total > maxBytes || pixels > maxPixels)
       throw new GatewayError('PREVIEW_TOO_LARGE', 'The actual images exceed the batch limit. Request fewer or smaller boards.');
+    capture?.pngs.set(item.id, {width, height, bytes});
     blocks.push({type:'image', mimeType:'image/png', data:item.data});
     Object.assign(board, {width, height, image:blocks.length});
   }
@@ -128,7 +146,7 @@ function images(result: CallToolResult, requested: Item[]) {
 }
 
 export async function previewBoards(target: DocumentTarget, input: PreviewInput, store: ChangeStore,
-  render: NonNullable<DesignAdapter['preview']>, caller?: AbortSignal): Promise<CallToolResult> {
+  render: NonNullable<DesignAdapter['preview']>, caller?: AbortSignal, cache: PreviewCache = {}): Promise<CallToolResult> {
   const deadline = AbortSignal.timeout(45_000);
   const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
   const check = () => {
@@ -144,18 +162,42 @@ export async function previewBoards(target: DocumentTarget, input: PreviewInput,
     return current;
   };
   try {
-    const before = await snapshot(input.expectedSnapshotId);
-    const boards = plan(before, input.boardIds);
+    const startedAt = performance.now();
+    const {documentHandle:handle, reuse, scale = 1} = input;
+    // The full page can be collected while Chromium renders the boards.
+    const {session, snapshotId, fileId, pageId, boards} = await snapshot(input.expectedSnapshotId).then(s => ({
+      session:s.session, snapshotId:s.snapshotId, fileId:s.fileId, pageId:s.pageId, boards:plan(s, input.boardIds),
+    }));
     const requested = boards.filter(item => !item.error);
-    const blocks = requested.length ? images(await render(target, requested.map(item => item.id), signal), requested) : [];
+    const old = cache.batch;
+    const hit = reuse && old && requested.length > 0 && old.handle === handle && old.session === session &&
+      old.fileId === fileId && old.pageId === pageId && old.snapshotId === snapshotId && old.scale === scale &&
+      requested.every(item => old.pngs.has(item.id));
+    if (!hit && old?.handle === handle) cache.batch = undefined;
+    const capturedAt = reuse && (hit ? old.capturedAt : new Date().toISOString());
+    const fresh: Capture | undefined = capturedAt && session && !hit ? {
+      handle, session, snapshotId, fileId, pageId, scale, capturedAt, pngs:new Map(),
+    } : undefined;
+    // Keep the editor's normal context checks, even when no exports are needed.
+    const work = hit ? [] : requested;
+    const blocks = requested.length ? images(await render(target, work.map(item => item.id), signal, {scale, startedAt}), work, fresh) : [];
+    if (hit) for (const board of requested) {
+      const {width, height, bytes} = old.pngs.get(board.id)!;
+      blocks.push({type:'image', mimeType:'image/png', data:bytes.toString('base64')});
+      Object.assign(board, {width, height, image:blocks.length});
+    }
     // A fresh snapshot also rechecks Penpot edit access. Never release stale
     // images after revocation, a concurrent save, a page switch or cancellation.
-    if (requested.length) await snapshot(before.snapshotId);
+    if (requested.length && (await snapshot(snapshotId)).session !== session)
+      throw new GatewayError('AUTH_REQUIRED', 'Penpot login changed during preview. Try again.');
     check();
-    const text = JSON.stringify({fileId:target.fileId, pageId:target.pageId, snapshotId:before.snapshotId,
+    if (fresh && blocks.length === boards.length) cache.batch = fresh;
+    const text = JSON.stringify({fileId, pageId, snapshotId, ...(input.scale !== undefined && {scale}),
+      ...(capturedAt && blocks.length && {source:hit ? 'snapshot' : 'live', capturedAt}),
       boards, ...(!blocks.length && {code:'PREVIEW_FAILED'})});
     return {content:[{type:'text', text}, ...blocks], ...(!blocks.length && {isError:true})};
   } catch (error) {
+    if (cache.batch?.handle === input.documentHandle) cache.batch = undefined;
     if (!(error instanceof GatewayError && error.outcomeUnknown)) check();
     throw error;
   }

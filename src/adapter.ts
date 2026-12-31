@@ -5,6 +5,7 @@ import type { DocumentTarget } from './document.js';
 /** Report an unknown outcome before bounded rescue. The execution promise
  * still owns its slot, admission and FIFO until the editor has retired. */
 export type OnTimeout = (error: GatewayError) => Promise<void>;
+export interface PreviewOptions { scale: 1 | 0.5 | 0.25; startedAt: number; }
 export type SaveMode = 'wait' | 'deferred';
 export interface ExportOptions { shapeId: string; format: 'png' | 'svg'; mode?: 'shape' | 'fill'; }
 
@@ -23,7 +24,7 @@ export interface DesignAdapter {
   flush(target: DocumentTarget): Promise<CallToolResult>;
   /** Confirm active work without activating another target; retire a lost worker. */
   flushPending(): Promise<void>;
-  preview?(target: DocumentTarget, ids: string[], signal: AbortSignal): Promise<CallToolResult>;
+  preview?(target: DocumentTarget, ids: string[], signal: AbortSignal, options: PreviewOptions): Promise<CallToolResult>;
   exportShape(target: DocumentTarget, args: ExportOptions): Promise<CallToolResult>;
   documentation(name: 'high_level_overview' | 'penpot_api_info', args: Record<string, unknown>): Promise<CallToolResult>;
   /** Release bookkeeping after a handle is discarded; does not flush or close. */

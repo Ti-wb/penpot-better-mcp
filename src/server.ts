@@ -119,7 +119,7 @@ export function createMcpServer(gateway: GatewayApi, principal: Principal = {nam
   }));
   server.registerTool('flush_document', { description: 'Wait for prior deferred edits to finish saving before reporting a batch complete. Page switching, worker eviction and normal close also flush automatically.', inputSchema: handle }, safe(args => gateway.flush(args.documentHandle)));
   if (gateway.preview) server.registerTool('preview_boards', {
-    description: `Preview 2–${maxPreviewBoards} distinct boards on the handle’s page as 1x PNGs. Uses the live plugin after saving. Optional expectedSnapshotId checks the saved version. The first block lists boards in request order with an image content index, width and height or an error. Split batches above 16 million pixels or 8 MiB of PNG data. Use export_shape for a single board, SVG or fills.`,
+    description: `Preview 2–${maxPreviewBoards} distinct boards on the handle’s page as PNGs. Render live at scale 1 (default), 0.5 or 0.25. Set reuse="snapshot" on both calls to replay one verified batch at the same handle, saved version and scale. Check source (live or snapshot) and capturedAt. Omit reuse for changed fonts, assets or unsaved edits. Optional expectedSnapshotId checks the saved version. The first block lists boards in request order with an image content index, width and height or an error. Split above 16 million source pixels or 8 MiB of PNG data. Use export_shape for a single board, SVG or fills.`,
     inputSchema: previewSchema,
     annotations: { readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:true },
   }, safe(async (args, signal) => {

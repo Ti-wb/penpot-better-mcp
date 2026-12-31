@@ -128,7 +128,7 @@ Read-only connections have access to the first three tools. All other tools, inc
 | `open_document`, `inspect_document`, `open_page` | Open a managed editor, inspect capabilities and select a page |
 | `high_level_overview`, `penpot_api_info` | Look up official Plugin API usage |
 | `execute_code`, `queued_edit` | Run trusted Plugin JavaScript or inspect and cancel waiting work |
-| `preview_boards` | Preview 2–40 boards from an open page as ordered PNGs in one call |
+| `preview_boards` | Preview 2–40 boards on an open page as ordered PNGs. [Choose a scale or reuse a saved preview](docs/agent-guide.md#batch-board-previews) |
 | `export_shape` | Fetch a saved PNG fill by URL, or use a live handle for rendered PNG, SVG and fill export |
 | `flush_document`, `close_document` | Confirm saving and release unused handles |
 

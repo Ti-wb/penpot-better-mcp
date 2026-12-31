@@ -165,6 +165,7 @@ export class BackendReader implements SavedDocumentReader {
   private readonly pendingFiles = new Map<string, symbol>();
   private cacheBytes = 0;
   private authFingerprint?: string;
+  private session = Symbol();
   private active = 0;
   private readonly waiting: (() => void)[] = [];
   readonly changes: ChangeStore;
@@ -178,7 +179,7 @@ export class BackendReader implements SavedDocumentReader {
     };
   }
 
-  clear() { this.pendingFiles.clear(); this.cache.clear(); this.cacheBytes = 0; this.authFingerprint = undefined; }
+  clear() { this.pendingFiles.clear(); this.cache.clear(); this.cacheBytes = 0; this.authFingerprint = undefined; this.session = Symbol(); }
   private async bounded<T>(task: () => Promise<T>): Promise<T> {
     if (this.active >= 2) await new Promise<void>(resolve => this.waiting.push(resolve));
     else this.active++;
@@ -293,7 +294,7 @@ export class BackendReader implements SavedDocumentReader {
     }, readSignal.getStore());
   }
 
-  private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (entry: BackendResponse) => T,
+  private async request<T>(command: ReadCommand, params: Record<string,string>, decode: (entry: BackendResponse, session: symbol) => T,
     mode: 'revalidate' | 'fresh' = 'revalidate'): Promise<T> {
     const url = siteUrl(this.config.baseUrl, 'api/rpc/command/' + command);
     const fileId = command === 'get-file' ? params.id : undefined;
@@ -306,6 +307,7 @@ export class BackendReader implements SavedDocumentReader {
         if (mode === 'fresh') this.remove(fileId);
         this.pendingFiles.set(fileId, ticket);
       }
+      const session = this.session;
       const cached = fileId ? this.cache.get(fileId) : undefined;
       const {response, raw} = await this.fetchRead(url, cookie, { body: JSON.stringify(params), etag: cached?.etag });
       let entry: BackendResponse;
@@ -315,7 +317,7 @@ export class BackendReader implements SavedDocumentReader {
         entry = { ...cached };
       } else {
         if (response.status === 204 && command==='get-page') throw new GatewayError('INVALID_PAGE','Unable to find this page.');
-        if (response.status === 204 && command==='get-file-tokens') return decode({raw: Buffer.from('null'), etag: '', snapshotId: ''});
+        if (response.status === 204 && command==='get-file-tokens') return decode({raw: Buffer.from('null'), etag: '', snapshotId: ''}, session);
         if (response.status !== 200) {
           if (response.status === 401) throw new GatewayError('AUTH_REQUIRED', 'The Penpot session has expired. Renew the local login.');
           if (response.status === 403 || response.status === 404) throw new GatewayError('DOCUMENT_UNAVAILABLE', 'The requested resource is unavailable or this account lacks read permission.');
@@ -324,7 +326,7 @@ export class BackendReader implements SavedDocumentReader {
         }
         entry = {raw, etag: response.headers.get('etag') || '', snapshotId: fileId ? createHash('sha256').update(raw).digest('hex') : ''};
       }
-      const result = decode(entry);
+      const result = decode(entry, session);
       // Every hit is authorized/revalidated by Penpot. Never serve stale data on error.
       if (fileId && this.pendingFiles.get(fileId) === ticket) {
         this.pendingFiles.delete(fileId);
@@ -342,14 +344,14 @@ export class BackendReader implements SavedDocumentReader {
   }
   private snapshot(target: DocumentTarget): Promise<Snapshot> {
     // Get current permissions and data, even if this account previously had an ETag.
-    return this.request('get-file', { id: target.fileId }, ({ raw, snapshotId }) => {
+    return this.request('get-file', { id: target.fileId }, ({ raw, snapshotId }, session) => {
       const file = parseFile(raw, target.fileId);
       checkTeam(target, file.teamId);
       if (file.permissions?.canEdit !== true) throw new GatewayError('EDIT_DENIED', 'Penpot did not grant edit access to this file.');
       const pageId = target.pageId ?? file.data.pages[0];
       if (!identifier.safeParse(pageId).success || !file.data.pages.includes(pageId))
         throw new GatewayError('INVALID_PAGE', 'The target page is not in this file.');
-      return { snapshotId, fileId: file.id, pageId, revn: file.revn, vern: file.vern,
+      return { session, snapshotId, fileId: file.id, pageId, revn: file.revn, vern: file.vern,
         version: file.version ?? -1, objects: file.data.pagesIndex[pageId].objects };
     }, 'fresh');
   }

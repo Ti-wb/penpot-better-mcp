@@ -1,4 +1,4 @@
-import { maxPreviewBoards, previewSchema } from './preview.js';
+import { maxPreviewBoards, previewSchema, type PreviewCache } from './preview.js';
 import { RecoveryJournal } from './recovery.js';
 import { currentClient } from './access.js';
 import { FileQueue, QueueWait, type ExecuteOptions } from './file-queue.js';
@@ -37,6 +37,7 @@ function withTimeoutReply<T>(run: (reply: (error: unknown) => void) => Promise<T
 /** One FIFO per file. Each authenticated client has its own editor and handles. */
 export class Gateway implements GatewayApi {
   private readonly workers = new Map<string, Entry>();
+  private readonly previews: PreviewCache = {};
   private readonly handles = new Map<string, Handle>();
   private readonly queueTimeoutMs: number;
   private readonly sweeper: NodeJS.Timeout;
@@ -68,7 +69,7 @@ export class Gateway implements GatewayApi {
     if (reader?.changes) {
       this.preview = async (input, signal) => {
         const parsed = previewSchema.safeParse(input);
-        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', `Use one handle and 2–${maxPreviewBoards} distinct board UUIDs.`);
+        if (!parsed.success) throw new GatewayError('INVALID_PREVIEW', `Use one handle, 2–${maxPreviewBoards} distinct board UUIDs and scale 1, 0.5 or 0.25.`);
         return this.use('preview_boards', parsed.data.documentHandle, e => e.worker.preview(parsed.data, signal));
       };
       this.apply = async (input, signal) => {
@@ -108,7 +109,7 @@ export class Gateway implements GatewayApi {
     const shared = [...this.workers.values()].find(e=>e.fileId===fileId)?.worker.queue;
     const slot=this.pool.register(()=>worker.retire(),()=>adapter.hasResources);
     const worker:DocumentWorker=new DocumentWorker(adapter,this.baseUrl,this.idleMs,this.diagnostics,slot,shared ?? new FileQueue(this.queueTimeoutMs),this.reader,
-      this.journal && {journal:this.journal,fileId}, () => this.forgetEmpty(entry), handle => this.publish(handle, entry));
+      this.journal && {journal:this.journal,fileId}, () => this.forgetEmpty(entry), handle => this.publish(handle, entry), this.previews);
     const entry: Entry = {key,fileId,adapter,pending:0,worker};
     this.workers.set(key,entry);
     return entry;
@@ -384,7 +385,7 @@ export class Gateway implements GatewayApi {
     const failure=results.find(r=>r.status==='rejected');
     if (failure?.status==='rejected') {this.stopping=false;throw failure.reason;}
     clearInterval(this.sweeper);
-    this.handles.clear(); this.workers.clear();
+    this.handles.clear(); this.workers.clear(); this.previews.batch = undefined;
     this.reader?.clear();
   }
 }

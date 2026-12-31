@@ -1,4 +1,4 @@
-import { previewCode } from './preview.js';
+import { previewCode, previewLayoutMs } from './preview.js';
 import type { AutoLogin } from './auto-login.js';
 import { launchChromium } from './trust.js';
 import { siteUrl } from './site.js';
@@ -11,7 +11,7 @@ import type { Browser, BrowserContext, CDPSession, Page, Request } from 'playwri
 import { WebSocket } from 'ws';
 import type { Config } from './config.js';
 import { parseDocument, targetPage, type DocumentTarget } from './document.js';
-import type { DesignAdapter, ExportOptions, OnTimeout, SaveMode } from './adapter.js';
+import type { DesignAdapter, ExportOptions, OnTimeout, PreviewOptions, SaveMode } from './adapter.js';
 import { GatewayError, publicError } from './errors.js';
 import { Diagnostics } from './diagnostics.js';
 import { lostTask, normalizeUpstreamResult, persistenceError } from './upstream-result.js';
@@ -223,7 +223,10 @@ export class HeadlessAdapter implements DesignAdapter {
       // The gateway drains accepted operations before closing browsers. The
       // Playwright defaults would close them immediately on these signals.
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
-      args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] }, this.roots);
+      // Limit V8's growth between collections without capping editor heap
+      // size or changing the canvas, renderer or export resolution.
+      args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+        '--js-flags=--heap-growing-percent=20 --max-semi-space-size=8'] }, this.roots);
     try {
       const context = await browser.newContext({ storageState: login?.state ?? this.config.storageState, locale: 'en-US', viewport: { width: 1440, height: 1000 } });
       await this.routeMcp(context);
@@ -684,10 +687,16 @@ return {fileId:penpot.currentFile.id,pageId:penpot.currentPage.id,pages:penpotUt
     else await this.waitForSave();
   }
 
-  async preview(target: DocumentTarget, ids: string[], signal: AbortSignal) {
+  async preview(target: DocumentTarget, ids: string[], signal: AbortSignal, options: PreviewOptions) {
+    const active = this.editor?.ready && this.editor.target.url === target.url ? this.editor : undefined;
     await this.prepareExecution(target);
     if (signal.aborted) throw new GatewayError('CANCELLED', 'Preview cancelled before export.');
-    const code = previewCode(ids, target.pageId!, this.config.previewConcurrency);
+    // Penpot 2.20 waits 200 ms before shape.export. On a warm page the
+    // layout can settle while we check the saved version, after prior saves.
+    // A newly activated page or legacy editor still gets the full wait.
+    const elapsed = active?.nativeSave && active === this.editor ? performance.now() - options.startedAt : 0;
+    const wait = Math.max(0, previewLayoutMs - Math.floor(elapsed));
+    const code = previewCode(ids, target.pageId!, this.config.previewConcurrency, options.scale, wait);
     const result = await this.checkedCall(target, code, 'page', {previewSignal:signal});
     this.assertCertain(target);
     return result;

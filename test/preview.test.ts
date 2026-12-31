@@ -21,7 +21,7 @@ const ok = async () => ({content:[]});
 const reply = (result:unknown) => ({content:[{type:'text' as const,text:JSON.stringify({result})}]});
 async function fixture(t:test.TestContext) {
   const log:string[] = [];
-  const snapshot:Snapshot = {fileId,pageId,snapshotId:'a'.repeat(64),revn:1,vern:0,version:67,
+  const snapshot:Snapshot = {fileId,pageId,session:Symbol(),snapshotId:'a'.repeat(64),revn:1,vern:0,version:67,
     objects:Object.fromEntries(ids.map(id => [id,{id,type:'frame',width:64,height:36}]))};
   const adapter:DesignAdapter = {
     hasResources:false, open:ok, openPage:ok, execute:async () => assert.fail('no user scripts'),
@@ -34,7 +34,7 @@ async function fixture(t:test.TestContext) {
     clear() {}, read:ok, changes:{writeMode:'auto', submit:async () => assert.fail('no writes'), snapshot:async () => {
       log.push('read');
       if (!allowed) throw new GatewayError('EDIT_DENIED','Revoked');
-      return structuredClone(snapshot);
+      return {...snapshot, objects:structuredClone(snapshot.objects)};
     }},
   });
   t.after(() => gateway.shutdown());
@@ -47,12 +47,14 @@ test('preview validates IDs and pixel budgets before dispatch and respects crede
   const {gateway:g,input,snapshot,log} = await fixture(t);
   for (const boardIds of [ids.slice(1),[ids[0],ids[0].toUpperCase()],Array.from({length:41},()=>randomUUID())])
     await assert.rejects(g.preview!({...input,boardIds}), {code:'INVALID_PREVIEW'});
-  assert(!previewSchema.safeParse({...input,scale:3}).success);
+  for (const scale of [3,0,0.75,-1,'0.5',null]) assert(!previewSchema.safeParse({...input,scale}).success);
+  for (const reuse of [true,'always','live',null]) assert(!previewSchema.safeParse({...input,reuse}).success);
   await assert.rejects(clientContext.run('other',()=>g.preview!(input)), {code:'UNKNOWN_DOCUMENT'});
   assert.equal(log.length,0);
   await assert.rejects(g.preview!({...input,expectedSnapshotId:'b'.repeat(64)}), {code:'SNAPSHOT_CHANGED'});
   for (const shape of Object.values(snapshot.objects)) Object.assign(shape,{width:3000,height:3000});
   await assert.rejects(g.preview!(input), {code:'PREVIEW_TOO_LARGE'});
+  await assert.rejects(g.preview!({...input,scale:0.25}), {code:'PREVIEW_TOO_LARGE'});
   snapshot.objects[rootId] = {id:rootId,type:'frame'};
   snapshot.objects[ids[0]].height = 17000;
   snapshot.objects[ids[1]].type = 'rect';
@@ -126,6 +128,26 @@ test('40 boards share one task with bounded parallel exports, ordered partial re
   assert.deepEqual(items, boards.map((id,i) => i===2 ? {id,error:'EXPORT_FAILED'} : {id,data:Buffer.from([137,i]).toString('base64')}));
 });
 
+test('warm previews wait only the remaining layout time and use native options for every group',async () => {
+  for (const scale of [1,0.5,0.25] as const) {
+    const calls:unknown[] = [];
+    const currentPage = {id:pageId, getShapeById:(id:string)=>({id,type:'board',width:64,height:36,
+      export:(options:unknown)=>{ calls.push(options); return Uint8Array.of(137); },
+    })};
+    const run = new Function('penpot','setTimeout','return (async()=>{'+previewCode(ids,pageId,1,scale,42)+'})()');
+    const items = await run({currentPage},(resolve:()=>void,ms:number)=>{calls.push(ms);resolve();});
+    assert.deepEqual(calls,[42,...ids.map(()=>scale===1 ? {type:'png'} : {type:'png',scale})]);
+    assert.deepEqual(items,ids.map(id=>({id,data:'iQ=='})));
+  }
+});
+
+test('snapshot replay probes the page without performing an export',async () => {
+  const run = plugin([],1);
+  assert.deepEqual(await run({currentPage:{id:pageId}}),[]);
+  assert.equal(await run({currentPage:{id:randomUUID()}}),null);
+  assert.equal(await run({}),null);
+});
+
 test('a faster later board cannot consume the earlier PNG byte budget',async () => {
   const run = plugin(ids,2);
   const first = Object.assign(new Uint8Array(8*1024*1024),{toBase64:()=>png});
@@ -187,4 +209,81 @@ test('revoking gateway edit access during rendering withholds all images',async 
   assert.equal(body(response.result).code,'EDIT_DENIED');
   assert.equal(response.result.content.length,1);
   assert(!JSON.stringify(response).includes(png));
+});
+
+test('snapshot preview explicitly replays verified subsets, and keeps only one batch per gateway', async t => {
+  const {gateway:g,adapter,input,snapshot,log} = await fixture(t);
+  const third = randomUUID();
+  snapshot.objects[third] = {...snapshot.objects[ids[0]], id:third};
+  const calls:string[][] = [], render = adapter.preview!;
+  adapter.preview = async (...args) => { calls.push(args[1]); return render(...args); };
+  const request = {...input, reuse:'snapshot' as const, boardIds:[...ids,third]};
+  const first = await g.preview!(request);
+  assert.equal(data(first).source,'live');
+  const capture = data(first).capturedAt;
+  assert(Number.isFinite(Date.parse(capture)));
+  first.content[1] = {type:'image',mimeType:'image/png',data:'corrupt'};
+  log.length = 0;
+  const missing = randomUUID();
+  const replay = await g.preview!({...request,boardIds:[third,missing,ids[0]]});
+  assert.deepEqual(log,['flush','read','preview','read']);
+  assert.equal(data(replay).source,'snapshot');
+  assert.equal(data(replay).capturedAt,capture);
+  assert.deepEqual(data(replay).boards,[
+    {id:third,image:1,width:64,height:36},{id:missing,error:'BOARD_NOT_FOUND'},{id:ids[0],image:2,width:64,height:36},
+  ]);
+  assert.deepEqual(replay.content.slice(1),[first.content[3],first.content[2]]);
+  const other = (await g.open(url)).documentHandle!;
+  assert.equal(data(await g.preview!({...request,documentHandle:other})).source,'live');
+  assert.equal(data(await g.preview!(request)).source,'live');
+  assert.equal(data(await g.preview!(input)).source,undefined);
+  assert.equal(data(await g.preview!(request)).source,'live');
+  assert.deepEqual(calls,[request.boardIds,[],request.boardIds,request.boardIds,ids,request.boardIds]);
+});
+
+test('snapshot reuse isolates scales and ignores incomplete captures', async t => {
+  const {gateway:g,input,adapter,snapshot} = await fixture(t);
+  const request = {...input,reuse:'snapshot' as const};
+  const render = adapter.preview!;
+  const third = randomUUID();
+  snapshot.objects[third] = {...snapshot.objects[ids[0]], id:third};
+  adapter.preview = async () => reply([...ids.map(id=>({id,data:png})),{id:third,error:'EXPORT_FAILED'}]);
+  const partial = await g.preview!({...request,boardIds:[...ids,third]});
+  assert.equal(data(partial).boards[2].error,'EXPORT_FAILED');
+  // A subset of a partial capture must still render once.
+  const scales:number[] = [];
+  adapter.preview = async (...args) => { if (args[1].length) scales.push(args[3].scale); return render(...args); };
+  for (const scale of [1,0.25,0.5,1] as const) {
+    const fresh = data(await g.preview!({...request,scale}));
+    assert.equal(fresh.source,'live');
+    assert.equal(fresh.scale,scale);
+    assert.equal(data(await g.preview!({...request,scale})).source,'snapshot');
+  }
+  assert.deepEqual(scales,[1,0.25,0.5,1]);
+});
+
+test('snapshot replay rechecks plugin context, login, version and permissions after the probe', async t => {
+  const {gateway:g,input,adapter,snapshot,revoke} = await fixture(t);
+  const request = {...input,reuse:'snapshot' as const};
+  const capture = async () => assert.equal(data(await g.preview!(request)).source,'live');
+  await capture();
+  snapshot.session = Symbol();
+  await capture();
+  snapshot.snapshotId = 'b'.repeat(64);
+  await capture();
+  const render = adapter.preview!;
+  adapter.preview = async () => reply(null);
+  await assert.rejects(g.preview!(request),{code:'PREVIEW_FAILED'});
+  adapter.preview = render;
+  await capture();
+  for (const [change,code] of [
+    [() => {snapshot.session=Symbol();}, 'AUTH_REQUIRED'],
+    [() => {snapshot.snapshotId='c'.repeat(64);}, 'SNAPSHOT_CHANGED'],
+    [revoke, 'EDIT_DENIED'],
+  ] as const) {
+    adapter.preview = async (...args) => { assert.deepEqual(args[1],[]); change(); return render(...args); };
+    await assert.rejects(g.preview!(request),{code});
+    adapter.preview = render;
+    if (code !== 'EDIT_DENIED') await capture();
+  }
 });

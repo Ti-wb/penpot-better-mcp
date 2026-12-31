@@ -151,6 +151,14 @@ try {
     assert.deepEqual(preview.content[i+1],single.content.find(item => item.type==='image'));
   }
   console.log('PASS four ordered preview PNGs identical to the official exports');
+  const small = {documentHandle:reopened, boardIds:boards.slice(0,2), scale:0.5, reuse:'snapshot'} as const;
+  const scaled = await gateway.preview!(small);
+  assert.equal(data(scaled).source,'live');
+  assert.deepEqual(data(scaled).boards[0],{id:boards[0],width:32,height:18,image:1});
+  const replay = await gateway.preview!(small);
+  assert.equal(data(replay).source,'snapshot');
+  assert.deepEqual(replay.content.slice(1),scaled.content.slice(1));
+  console.log('PASS native half-size PNG and saved snapshot replay');
   const renamed = await gateway.apply!({ url, mode: 'browser', operations: [{ type: 'rename', id: shape, name: 'Renamed' }] });
   assert.equal(renamed.route, 'browser');
   assert.equal(data(await gateway.read(url, { view: 'shapes', shapeIds: [shape] })).shapes[0].name, 'Renamed');

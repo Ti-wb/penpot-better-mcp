@@ -36,7 +36,8 @@ try {
       return b.id;
     });`})).result;
   assert.equal(ids.length,count);
-  const preview = (boardIds:string[], expectedSnapshotId?:string) => call('preview_boards',{documentHandle,boardIds,expectedSnapshotId});
+  const preview = (boardIds:string[], expectedSnapshotId?:string, options:{scale?:0.5|0.25; reuse?:'snapshot'} = {}) =>
+    call('preview_boards',{documentHandle,boardIds,expectedSnapshotId,...options});
   assert.equal(body(await preview(ids,old)).code,'SNAPSHOT_CHANGED');
   const version = data(await call('read_document',{url})).snapshotId;
   const start = performance.now();
@@ -75,10 +76,42 @@ try {
   assert.equal(data(mixed).boards[1].error,'BOARD_NOT_FOUND');
   assert.deepEqual(mixed.content.slice(1), [batch.content[2],batch.content[1]]);
   console.log('PASS stale versions rejected, missing boards isolated, image order preserved');
+  for (const scale of [0.25,0.5] as const) {
+    const start = performance.now();
+    const scaled = await preview(ids,version,{scale});
+    const ms = Math.round(performance.now()-start);
+    const metadata = data(scaled);
+    assert.equal(metadata.scale,scale);
+    assert.equal(scaled.content.length,count+1);
+    const refs = data(await call('execute_code',{documentHandle,code:`
+      const images=[];
+      for(const id of ${JSON.stringify(ids)}){
+        const bytes=await penpot.currentPage.getShapeById(id).export({type:"png",scale:${scale}});
+        images.push(bytes.toBase64());
+      }
+      return images;`})).result;
+    for (const [i, id] of ids.entries()) {
+      const item = metadata.boards[i];
+      assert.deepEqual(item,{id,image:i+1,width:Math.ceil(390*scale),height:Math.ceil(844*scale)});
+      assert.deepEqual(scaled.content[i+1],{type:'image',mimeType:'image/png',data:refs[i]});
+    }
+    console.log('PASS',count,'scaled PNGs identical to native shape exports',{scale,ms});
+  }
+  const reuse = {reuse:'snapshot'} as const;
+  const capture = await preview(ids,version,reuse);
+  assert.equal(data(capture).source,'live');
+  const replayStart = performance.now();
+  const replay = await preview(ids,version,reuse);
+  const replayMs = Math.round(performance.now()-replayStart);
+  assert.equal(data(replay).source,'snapshot');
+  assert.equal(data(replay).capturedAt,data(capture).capturedAt);
+  assert.deepEqual(replay.content.slice(1),batch.content.slice(1));
+  console.log('PASS verified replay of the same saved batch',{replayMs});
   const last = ids[count-1];
   data(await call('execute_code',{documentHandle,code:
     'penpot.currentPage.getShapeById('+JSON.stringify(last)+').fills=[{fillColor:"#EE7044",fillOpacity:1}];return true;'}));
-  const edited = await preview([last,ids[0]]);
+  const edited = await preview([last,ids[0]],undefined,reuse);
+  assert.equal(data(edited).source,'live');
   const updated = await call('export_shape',{documentHandle,shapeId:last,format:'png'});
   assert.notDeepEqual(edited.content[1],batch.content[count]);
   assert.deepEqual(edited.content[1],updated.content.find(i=>i.type==='image'));

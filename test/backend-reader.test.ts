@@ -454,6 +454,22 @@ test('selective reads are scoped, fresh and cannot masquerade as snapshots',asyn
   }finally{await f.close();}
 });
 
+test('saved snapshots carry a local identity that rotates with login or reader reset',async t => {
+  const f = await fixture(async()=>Response.json({...makeFile(),permissions:{canEdit:true},teamId:id(0)}));
+  t.after(f.close);
+  const read = () => f.reader.changes.snapshot(target);
+  const first = await read();
+  assert.equal(typeof first.session,'symbol');
+  assert.equal((await read()).session,first.session);
+  assert(!JSON.stringify(first).includes('session'));
+  await f.session([{...cookie,value:'another-login'}]);
+  const changed = await read();
+  assert.equal(first.snapshotId,changed.snapshotId);
+  assert.notEqual(first.session,changed.session);
+  f.reader.clear();
+  assert.notEqual(changed.session,(await read()).session);
+});
+
 test('write snapshots check team and edit access, submit once and require an unambiguous acknowledgement', async () => {
   let editable = false, posts = 0;
   const f = await fixture(async (input, init) => {
